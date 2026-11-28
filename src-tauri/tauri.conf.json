@@ -28,6 +28,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -43,5 +44,13 @@
     "category": "Utility",
     "shortDescription": "Offline-first YouTube downloader",
     "longDescription": "Offtube is a personal offline-first YouTube downloader: paste a link, pick quality, download. Powered by yt-dlp."
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc2NkU4QTdEQTZEQTNFNTQKUldSVVB0cW1mWXB1ZHFuN0RRVTNvVGs1R21PSjJFbjBlelRieU1Jc1d4Vy9sVFdzbVNQYlBjNnoK",
+      "endpoints": [
+        "https://github.com/SUMANTHXT900/offtube/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

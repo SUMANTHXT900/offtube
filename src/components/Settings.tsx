@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   Cpu,
   FlaskConical,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { timeAgo } from "../lib/format";
+import { useAppUpdate } from "../stores/useAppUpdate";
 import { FRAGMENT_OPTIONS, useSettings } from "../stores/useSettings";
 
 export function EngineDot() {
@@ -129,9 +131,16 @@ function fmtMbps(mbps: number): string {
 
 export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const s = useSettings();
+  const appUpdate = useAppUpdate();
   const [, setTick] = useState(0);
   const updating = !!s.busy.update;
   const checking = !!s.busy.check;
+  const appChecking = appUpdate.status === "checking";
+  const appDownloading = appUpdate.status === "downloading";
+  const appHasUpdate =
+    appUpdate.status === "available" ||
+    appUpdate.status === "downloading" ||
+    appUpdate.status === "ready";
   const prog = s.engineProgress;
   const flags = s.extraArgs.split(/\s+/).filter(Boolean);
   const hasSelectionFlags = flags.some(isSelectionFlag);
@@ -176,7 +185,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
       <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
         <div>
           <h2 className="text-[14px] font-semibold text-zinc-100">Settings</h2>
-          <p className="font-mono text-[10px] text-zinc-600">offtube v0.1 · tauri + yt-dlp</p>
+          <p className="font-mono text-[10px] text-zinc-600">offtube v{appUpdate.appVersion} · tauri + yt-dlp</p>
         </div>
         <button onClick={handleClose} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200">
           <X size={16} />
@@ -432,6 +441,104 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
               fetches unfiltered.
             </p>
           )}
+        </Section>
+
+        {/* ------------------------------------------------ app updates */}
+        <Section
+          index={3}
+          icon={<ArrowUpCircle size={15} />}
+          title="Offtube Updates"
+          blurb="App self-updates via GitHub Releases."
+        >
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
+            <div className="flex items-baseline justify-between">
+              <span className="font-mono text-[16px] font-semibold tabular text-zinc-100">
+                v{appUpdate.appVersion}
+              </span>
+              <span
+                className={`rounded border px-1.5 py-px font-mono text-[10px] uppercase tracking-wider ${
+                  appUpdate.status === "available" || appUpdate.status === "ready"
+                    ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                    : appUpdate.status === "error"
+                      ? "border-red-500/40 bg-red-500/10 text-red-300"
+                      : "border-zinc-700/80 text-zinc-400"
+                }`}
+              >
+                {appUpdate.status === "checking"
+                  ? "checking…"
+                  : appUpdate.status === "available"
+                    ? `v${appUpdate.availableVersion} available`
+                    : appUpdate.status === "downloading"
+                      ? "downloading…"
+                      : appUpdate.status === "ready"
+                        ? "ready to restart"
+                        : appUpdate.status === "up-to-date"
+                          ? "up to date"
+                          : appUpdate.status === "error"
+                            ? "error"
+                            : "idle"}
+              </span>
+            </div>
+
+            {appUpdate.releaseNotes && appHasUpdate && (
+              <p className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-zinc-400">
+                {appUpdate.releaseNotes}
+              </p>
+            )}
+
+            {appUpdate.status === "error" && appUpdate.error && (
+              <p className="mt-2 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-red-300">
+                {appUpdate.error}
+              </p>
+            )}
+
+            {appDownloading && (
+              <div className="mt-3">
+                <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400">
+                  <span>Downloading update…</span>
+                  <span className="tabular">
+                    {appUpdate.percent != null ? `${appUpdate.percent}%` : ""}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
+                    style={{ width: `${Math.min(100, Math.max(2, appUpdate.percent ?? 2))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3 flex gap-2">
+              <button
+                onClick={() => appUpdate.checkForUpdate(false)}
+                disabled={appChecking || appDownloading}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-2 py-2 text-[12px] text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50"
+              >
+                {appChecking ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <SearchCheck size={13} />
+                )}
+                {appChecking ? "Checking…" : "Check for updates"}
+              </button>
+
+              {appHasUpdate && (
+                <button
+                  onClick={() => appUpdate.updateAndRestart()}
+                  disabled={appDownloading}
+                  className="flex flex-[1.4] items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-2 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300 active:scale-[0.98] disabled:opacity-50"
+                >
+                  {appDownloading ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={13} />
+                  )}
+                  {appDownloading ? "Downloading…" : "Update & Restart"}
+                </button>
+              )}
+            </div>
+          </div>
         </Section>
 
         {s.notice && (

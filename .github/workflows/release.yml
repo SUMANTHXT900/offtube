@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Download sidecar binaries
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $ErrorActionPreference = 'Stop'
+
+          New-Item -ItemType Directory -Force -Path "src-tauri/binaries" | Out-Null
+
+          # 1. yt-dlp (stable)
+          $tag = (Invoke-RestMethod https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest).tag_name
+          Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/download/$tag/yt-dlp.exe" `
+            -OutFile "src-tauri/binaries/yt-dlp-x86_64-pc-windows-msvc.exe"
+
+          # 2. ffmpeg (essentials build)
+          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" `
+            -OutFile "$env:TEMP\ffmpeg.zip"
+          Expand-Archive "$env:TEMP\ffmpeg.zip" "$env:TEMP\ff" -Force
+          Copy-Item "$env:TEMP\ff\*\bin\ffmpeg.exe" "src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe" -Force
+
+          # 3. deno
+          Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
+            -OutFile "$env:TEMP\deno.zip"
+          Expand-Archive "$env:TEMP\deno.zip" "$env:TEMP\deno" -Force
+          Copy-Item "$env:TEMP\deno\deno.exe" "src-tauri/binaries/deno-x86_64-pc-windows-msvc.exe" -Force
+
+      - name: Typecheck frontend
+        run: npm run check
+
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: src-tauri
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Offtube v__VERSION__'
+          releaseDraft: false
+          prerelease: false

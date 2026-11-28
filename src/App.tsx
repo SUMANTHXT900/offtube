@@ -14,6 +14,7 @@ import type {
   FetchProgress,
   ProgressEvent,
 } from "./lib/tauri";
+import { useAppUpdate } from "./stores/useAppUpdate";
 import { useQueue } from "./stores/useQueue";
 import { useSettings } from "./stores/useSettings";
 
@@ -22,9 +23,15 @@ export default function App() {
   const loadSettings = useSettings((s) => s.load);
   const loaded = useSettings((s) => s.loaded);
   const downloadDir = useSettings((s) => s.downloadDir);
+  const appVersion = useAppUpdate((s) => s.appVersion);
+  const updateStatus = useAppUpdate((s) => s.status);
+  const availableVersion = useAppUpdate((s) => s.availableVersion);
+  const showUpdatePill =
+    updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready";
 
   useEffect(() => {
     loadSettings();
+    void useAppUpdate.getState().init();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -82,19 +89,36 @@ export default function App() {
           <div className="flex items-center gap-2.5">
             <img src="/icon.png" alt="Offtube" className="h-5 w-5 rounded-[5px]" />
             <span className="font-mono text-[13px] font-bold tracking-[0.18em]">OFFTUBE</span>
-            <span className="rounded border border-zinc-800 px-1 py-px font-mono text-[10px] text-zinc-600">v0.1</span>
+            <span className="rounded border border-zinc-800 px-1 py-px font-mono text-[10px] text-zinc-600">
+              v{appVersion}
+            </span>
             <EngineDot />
           </div>
-          <button
-            onClick={() => setSettingsOpen((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
-              settingsOpen
-                ? "border-zinc-600 bg-zinc-800 text-zinc-100"
-                : "border-zinc-800 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-            }`}
-          >
-            <SettingsIcon size={14} /> settings
-          </button>
+          <div className="flex items-center gap-2">
+            {showUpdatePill && (
+              <button
+                onClick={() => setSettingsOpen(true)}
+                className="flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/20"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {updateStatus === "downloading"
+                  ? "Downloading…"
+                  : updateStatus === "ready"
+                    ? "Restart to update"
+                    : `Update v${availableVersion}`}
+              </button>
+            )}
+            <button
+              onClick={() => setSettingsOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
+                settingsOpen
+                  ? "border-zinc-600 bg-zinc-800 text-zinc-100"
+                  : "border-zinc-800 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              }`}
+            >
+              <SettingsIcon size={14} /> settings
+            </button>
+          </div>
         </div>
       </header>
 
