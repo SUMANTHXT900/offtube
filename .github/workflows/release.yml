@@ -9,18 +9,29 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   release:
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Speed up Windows builds (exclude workspace from Defender)
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:CARGO_HOME" -ErrorAction SilentlyContinue
+          } catch {}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install frontend dependencies
@@ -33,6 +44,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: false
 
       - name: Download sidecar binaries
         shell: pwsh
@@ -42,29 +54,46 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path "src-tauri/binaries" | Out-Null
 
-          # 1. yt-dlp (stable)
-          $tag = (Invoke-RestMethod https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest).tag_name
-          Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/download/$tag/yt-dlp.exe" `
-            -OutFile "src-tauri/binaries/yt-dlp-x86_64-pc-windows-msvc.exe"
+          $jobs = @(
+            Start-Job -ScriptBlock {
+              param($dest)
+              $ProgressPreference = 'SilentlyContinue'
+              $ErrorActionPreference = 'Stop'
+              $tag = (Invoke-RestMethod https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest).tag_name
+              Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/download/$tag/yt-dlp.exe" `
+                -OutFile "$dest\yt-dlp-x86_64-pc-windows-msvc.exe"
+            } -ArgumentList (Resolve-Path "src-tauri/binaries").Path
 
-          # 2. ffmpeg (essentials build)
-          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" `
-            -OutFile "$env:TEMP\ffmpeg.zip"
-          Expand-Archive "$env:TEMP\ffmpeg.zip" "$env:TEMP\ff" -Force
-          Copy-Item "$env:TEMP\ff\*\bin\ffmpeg.exe" "src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe" -Force
+            Start-Job -ScriptBlock {
+              param($dest)
+              $ProgressPreference = 'SilentlyContinue'
+              $ErrorActionPreference = 'Stop'
+              Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "$env:TEMP\ffmpeg.zip"
+              Expand-Archive "$env:TEMP\ffmpeg.zip" "$env:TEMP\ff" -Force
+              Copy-Item "$env:TEMP\ff\*\bin\ffmpeg.exe" "$dest\ffmpeg-x86_64-pc-windows-msvc.exe" -Force
+            } -ArgumentList (Resolve-Path "src-tauri/binaries").Path
 
-          # 3. deno
-          Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
-            -OutFile "$env:TEMP\deno.zip"
-          Expand-Archive "$env:TEMP\deno.zip" "$env:TEMP\deno" -Force
-          Copy-Item "$env:TEMP\deno\deno.exe" "src-tauri/binaries/deno-x86_64-pc-windows-msvc.exe" -Force
+            Start-Job -ScriptBlock {
+              param($dest)
+              $ProgressPreference = 'SilentlyContinue'
+              $ErrorActionPreference = 'Stop'
+              Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\deno.zip"
+              Expand-Archive "$env:TEMP\deno.zip" "$env:TEMP\deno" -Force
+              Copy-Item "$env:TEMP\deno\deno.exe" "$dest\deno-x86_64-pc-windows-msvc.exe" -Force
+            } -ArgumentList (Resolve-Path "src-tauri/binaries").Path
+          )
+
+          $jobs | Wait-Job | Out-Null
+          $failed = $jobs | Where-Object { $_.State -ne 'Completed' }
+          $jobs | Receive-Job
+          $jobs | Remove-Job
+          if ($failed) { throw "One or more sidecar downloads failed." }
+          foreach ($bin in @("yt-dlp-x86_64-pc-windows-msvc.exe", "ffmpeg-x86_64-pc-windows-msvc.exe", "deno-x86_64-pc-windows-msvc.exe")) {
+            if (-not (Test-Path "src-tauri/binaries/$bin")) { throw "Missing $bin" }
+          }
 
       - name: Typecheck frontend
         run: npm run check
-
-      - name: Run Rust tests
-        run: cargo test
-        working-directory: src-tauri
 
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
@@ -74,5 +103,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Offtube v__VERSION__'
+          releaseBody: 'See the assets to download and install this version. Existing installations can update automatically from Settings.'
           releaseDraft: false
           prerelease: false
