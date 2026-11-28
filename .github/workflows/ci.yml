@@ -86,8 +86,16 @@ jobs:
           workspaces: src-tauri
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Prepare placeholder sidecars for Tauri build script
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/binaries", "dist" | Out-Null
+          foreach ($bin in @("yt-dlp-x86_64-pc-windows-msvc.exe", "ffmpeg-x86_64-pc-windows-msvc.exe", "deno-x86_64-pc-windows-msvc.exe")) {
+            New-Item -ItemType File -Force -Path "src-tauri/binaries/$bin" | Out-Null
+          }
+
       - name: Run Rust tests and clippy
         working-directory: src-tauri
         run: |
-          cargo test
-          cargo clippy -- -D warnings
+          cargo test --locked
+          cargo clippy --locked -- -D warnings
