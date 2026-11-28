@@ -58,7 +58,7 @@ export function fmtUploadDate(raw?: string | null): string {
 }
 
 export function timeAgo(unixSecs?: number | null): string {
-  if (!unixSecs) return "never";
+  if (unixSecs == null) return "never";
   const delta = Date.now() / 1000 - unixSecs;
   if (delta < 60) return "just now";
   if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;

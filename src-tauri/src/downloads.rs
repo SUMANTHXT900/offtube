@@ -12,7 +12,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use tauri::{AppHandle, Emitter};
@@ -103,11 +103,14 @@ pub struct FailEvent {
 
 /// Live download handles for cancellation.
 pub struct ActiveDownload {
-    pub child: Arc<tokio::sync::Mutex<tokio::process::Child>>,
+    pub run_id: u64,
+    pub pid: Arc<Mutex<Option<u32>>>,
     pub cancelled: Arc<AtomicBool>,
 }
 
 pub type ActiveMap = Mutex<HashMap<String, ActiveDownload>>;
+
+static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
 // ---------------------------------------------------------------------------
 // Metadata
@@ -301,6 +304,10 @@ fn strip_selection_args(args: &[String]) -> Vec<String> {
             out.push(a.clone());
             continue;
         }
+        // Attached short forms like -f22 or -I1
+        if (a.starts_with("-f") && a.len() > 2) || (a.starts_with("-I") && a.len() > 2) {
+            continue;
+        }
         if WITH_VALUE.contains(&a.as_str()) {
             skip_next = true;
             continue;
@@ -323,6 +330,9 @@ pub async fn fetch_metadata_impl(
     extra_args: Option<String>,
     fetch_id: Option<String>,
 ) -> Result<VideoMetadata, String> {
+    if url.trim().is_empty() {
+        return Err("missing url".to_string());
+    }
     let mut args = vec![
         "--no-playlist".to_string(),
         "--dump-single-json".to_string(),
@@ -334,11 +344,10 @@ pub async fn fetch_metadata_impl(
         // extraction chatter we stream as live stages.
         "--verbose".to_string(),
     ];
-    let extra = extra_args
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| load_settings(app).extra_args);
+    let extra = extra_args.unwrap_or_else(|| load_settings(app).extra_args);
     args.extend(strip_selection_args(&sidecar::split_extra_args(&extra)));
     args.extend(sidecar::engine_wiring_args(app));
+    args.push("--".to_string());
     args.push(url.to_string());
 
     let mut child = sidecar::spawn_tool(app, TOOL_YTDLP, &args)?;
@@ -349,7 +358,7 @@ pub async fn fetch_metadata_impl(
     // Drain stderr: stream extraction stages, keep a tail for error reports.
     let app_err = app.clone();
     let fid_err = fetch_id.clone();
-    let err_task = tokio::spawn(async move {
+    let mut err_task = tokio::spawn(async move {
         let mut tail: Vec<String> = Vec::new();
         if let Some(s) = stderr {
             let mut r = BufReader::new(s).lines();
@@ -379,7 +388,7 @@ pub async fn fetch_metadata_impl(
     });
 
     // Accumulate stdout (the JSON document).
-    let out_task = tokio::spawn(async move {
+    let mut out_task = tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let mut buf = Vec::new();
         if let Some(s) = stdout {
@@ -392,9 +401,14 @@ pub async fn fetch_metadata_impl(
     let joined = tokio::time::timeout(
         std::time::Duration::from_secs(90),
         async {
-            let buf = out_task.await.unwrap_or_default();
-            let tail = err_task.await.unwrap_or_default();
-            let status = child.wait().await.map_err(|e| format!("wait: {e}"))?;
+            let (buf_res, tail_res, status_res) = tokio::join!(
+                &mut out_task,
+                &mut err_task,
+                child.wait(),
+            );
+            let buf = buf_res.unwrap_or_default();
+            let tail = tail_res.unwrap_or_default();
+            let status = status_res.map_err(|e| format!("wait: {e}"))?;
             Ok::<_, String>((buf, tail, status))
         },
     )
@@ -403,17 +417,12 @@ pub async fn fetch_metadata_impl(
         Ok(Ok(t)) => t,
         Ok(Err(e)) => return Err(e),
         Err(_) => {
-            // Timed out: tear the tree down so nothing lingers.
-            #[cfg(windows)]
+            out_task.abort();
+            err_task.abort();
             if let Some(pid) = pid {
-                let _ = tokio::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .await;
+                let _ = sidecar::kill_pid(pid).await;
             }
+            let _ = child.kill().await;
             return Err("metadata fetch timed out (network slow?)".to_string());
         }
     };
@@ -448,10 +457,9 @@ pub async fn fetch_metadata_impl(
 
     let description = str_field(&v, "description").map(|d| {
         const MAX: usize = 2000;
-        if d.len() > MAX {
-            format!("{}…", &d[..MAX])
-        } else {
-            d
+        match d.char_indices().nth(MAX) {
+            Some((idx, _)) => format!("{}…", &d[..idx]),
+            None => d,
         }
     });
 
@@ -478,12 +486,20 @@ fn emit_progress(app: &AppHandle, ev: &ProgressEvent) {
     let _ = app.emit("download-progress", ev);
 }
 
-fn parse_progress_line(re: &Regex, line: &str) -> Option<(f64, Option<String>, Option<String>, Option<String>)> {
+type ParsedProgress = (f64, Option<String>, Option<String>, Option<String>);
+
+fn parse_progress_line(re: &Regex, line: &str) -> Option<ParsedProgress> {
     let caps = re.captures(line)?;
     let pct: f64 = caps.get(1)?.as_str().parse().ok()?;
-    let total = caps.get(2).map(|m| m.as_str().to_string());
-    let speed = caps.get(3).map(|m| m.as_str().to_string());
-    let eta = caps.get(4).map(|m| m.as_str().to_string());
+    let total = caps.get(2).map(|m| m.as_str().trim().to_string());
+    let speed = caps
+        .get(3)
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown b/s"));
+    let eta = caps
+        .get(4)
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
     Some((pct, total, speed, eta))
 }
 
@@ -496,6 +512,15 @@ fn strip_quotes(s: &str) -> String {
     }
 }
 
+fn has_fragment_override(extra: &[String]) -> bool {
+    extra.iter().any(|a| {
+        a == "-N"
+            || (a.starts_with("-N") && a[2..].chars().all(|c| c.is_ascii_digit()))
+            || a == "--concurrent-fragments"
+            || a.starts_with("--concurrent-fragments=")
+    })
+}
+
 /// yt-dlp downloads DASH/HLS fragments sequentially unless told otherwise
 /// (`-N` defaults to 1). For an offline-first downloader pulling GB-scale
 /// merges, fragment parallelism is the main bandwidth lever — single-file
@@ -503,12 +528,7 @@ fn strip_quotes(s: &str) -> String {
 /// external downloader like aria2c; future work, not a new sidecar today).
 /// Returns the default flags unless the user already tuned `-N` themselves.
 fn default_fragment_args(extra: &[String], fragments: u32) -> Vec<String> {
-    let tuned = extra.iter().any(|a| {
-        a == "-N"
-            || a == "--concurrent-fragments"
-            || a.starts_with("--concurrent-fragments=")
-    });
-    if tuned {
+    if has_fragment_override(extra) {
         Vec::new()
     } else {
         vec![
@@ -526,11 +546,8 @@ pub async fn start_download_impl(
     if req.id.trim().is_empty() {
         return Err("missing queue id".to_string());
     }
-    {
-        let map = active.lock().map_err(|e| format!("lock: {e}"))?;
-        if map.contains_key(&req.id) {
-            return Err("download already running for this item".to_string());
-        }
+    if req.url.trim().is_empty() {
+        return Err("missing url".to_string());
     }
 
     let output_dir = match req.output_dir.filter(|s| !s.trim().is_empty()) {
@@ -541,70 +558,23 @@ pub async fn start_download_impl(
         None => effective_download_dir(&app)?,
     };
 
-    let mut args = vec![
-        "--no-playlist".to_string(),
-        "--newline".to_string(),
-        "--progress".to_string(),
-        "--no-color".to_string(),
-        "--no-warnings".to_string(),
-        // Explicit even though it's yt-dlp's default: interrupted downloads
-        // (cancel, crash, restart) continue from `.part` files instead of
-        // starting over. Same output template => same resume point.
-        "--continue".to_string(),
-        "-f".to_string(),
-        req.format_selector.clone(),
-        "-o".to_string(),
-        format!("{}/%(title)s [%(id)s].%(ext)s", output_dir.replace('\\', "/")),
-    ];
-    if req.audio_only {
-        args.push("-x".to_string());
-        args.push("--audio-format".to_string());
-        args.push("mp3".to_string());
-        args.push("--audio-quality".to_string());
-        args.push("0".to_string());
-    } else {
-        args.push("--merge-output-format".to_string());
-        args.push("mp4".to_string());
-    }
-    if let Some(loc) = sidecar::ffmpeg_location(&app) {
-        args.push("--ffmpeg-location".to_string());
-        args.push(loc);
-    }
-    if let Some(deno) = sidecar::deno_sidecar_path(&app) {
-        args.push("--js-runtimes".to_string());
-        args.push(format!("deno:{deno}"));
-    }
-    let extra = req
-        .extra_args
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| load_settings(&app).extra_args);
-    let extra_list = sidecar::split_extra_args(&extra);
-    args.extend(extra_list.clone());
-    // Fragment count: explicit user value wins; otherwise Auto measures the
-    // line fresh on every press (1 MB, ~a second) so the count tracks the
-    // network you're actually on — hotspot vs fibre, peak vs off-peak.
-    let fragments = match load_settings(&app).concurrent_fragments {
-        Some(n) => n.clamp(1, 16),
-        None => match crate::net::probe_now(&app).await {
-            Some(mbps) if mbps.is_finite() && mbps > 0.0 => {
-                crate::net::fragments_for_mbps(mbps)
-            }
-            _ => crate::settings::effective_fragments(&app),
-        },
-    };
-    args.extend(default_fragment_args(&extra_list, fragments));
-    args.push(req.url.clone());
-
-    let child = sidecar::spawn_tool(&app, TOOL_YTDLP, &args)?;
+    let run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
     let cancelled = Arc::new(AtomicBool::new(false));
-    let handle = Arc::new(tokio::sync::Mutex::new(child));
+    let pid_slot = Arc::new(Mutex::new(None));
+
+    // Register immediately under the lock before any async work (probe/spawn)
+    // so concurrent start requests for the same id are rejected and cancel
+    // always finds the entry even during the Auto bandwidth probe.
     {
         let mut map = active.lock().map_err(|e| format!("lock: {e}"))?;
+        if map.contains_key(&req.id) {
+            return Err("download already running for this item".to_string());
+        }
         map.insert(
             req.id.clone(),
             ActiveDownload {
-                child: handle.clone(),
+                run_id,
+                pid: pid_slot.clone(),
                 cancelled: cancelled.clone(),
             },
         );
@@ -613,79 +583,198 @@ pub async fn start_download_impl(
     let app_task = app.clone();
     let id = req.id.clone();
     let active_task = active.clone();
+    let extra_override = req.extra_args.clone();
+    let url = req.url.clone();
+    let format_selector = req.format_selector.clone();
+    let audio_only = req.audio_only;
+
     tokio::spawn(async move {
+        let extra = extra_override.unwrap_or_else(|| load_settings(&app_task).extra_args);
+        let extra_list = sidecar::split_extra_args(&extra);
+
+        // Fragment count: explicit user value (or -N in extra_args) wins;
+        // otherwise Auto measures the line fresh (1 MB + confirm if fast) so
+        // the count tracks the network you're actually on.
+        let fragments = if has_fragment_override(&extra_list) {
+            1
+        } else {
+            match load_settings(&app_task).concurrent_fragments {
+                Some(n) => n.clamp(1, 16),
+                None => {
+                    emit_progress(
+                        &app_task,
+                        &ProgressEvent {
+                            id: id.clone(),
+                            percent: None,
+                            total: None,
+                            speed: None,
+                            eta: None,
+                            status: "downloading".to_string(),
+                            detail: Some("Checking network speed…".to_string()),
+                        },
+                    );
+                    if cancelled.load(Ordering::SeqCst) {
+                        finish_cancelled(&app_task, &active_task, &id, run_id);
+                        return;
+                    }
+                    match crate::net::probe_now(&app_task).await {
+                        Some(mbps) if mbps.is_finite() && mbps > 0.0 => {
+                            crate::net::fragments_for_mbps(mbps)
+                        }
+                        _ => crate::settings::effective_fragments(&app_task),
+                    }
+                }
+            }
+        };
+
+        if cancelled.load(Ordering::SeqCst) {
+            finish_cancelled(&app_task, &active_task, &id, run_id);
+            return;
+        }
+
+        let mut args = vec![
+            "--no-playlist".to_string(),
+            "--newline".to_string(),
+            "--progress".to_string(),
+            "--no-color".to_string(),
+            "--no-warnings".to_string(),
+            // Explicit even though it's yt-dlp's default: interrupted downloads
+            // (cancel, crash, restart) continue from `.part` files instead of
+            // starting over. Same output template => same resume point.
+            "--continue".to_string(),
+            "-f".to_string(),
+            format_selector,
+            "-o".to_string(),
+            format!("{}/%(title)s [%(id)s].%(ext)s", output_dir.replace('\\', "/")),
+        ];
+        if audio_only {
+            args.push("-x".to_string());
+            args.push("--audio-format".to_string());
+            args.push("mp3".to_string());
+            args.push("--audio-quality".to_string());
+            args.push("0".to_string());
+        } else {
+            args.push("--merge-output-format".to_string());
+            args.push("mp4".to_string());
+        }
+        args.extend(sidecar::engine_wiring_args(&app_task));
+        args.extend(extra_list.clone());
+        args.extend(default_fragment_args(&extra_list, fragments));
+        args.push("--".to_string());
+        args.push(url);
+
+        let mut child = match sidecar::spawn_tool(&app_task, TOOL_YTDLP, &args) {
+            Ok(c) => c,
+            Err(e) => {
+                let superseded = cleanup_active(&active_task, &id, run_id);
+                if cancelled.load(Ordering::SeqCst) {
+                    if !superseded {
+                        let _ = app_task.emit("download-cancelled", DoneEvent { id, path: None });
+                    }
+                } else {
+                    let _ = app_task.emit("download-error", FailEvent { id, error: e });
+                }
+                return;
+            }
+        };
+
+        if let Ok(mut guard) = pid_slot.lock() {
+            *guard = child.id();
+        }
+        // Handle cancel arriving right between spawn and storing pid.
+        if cancelled.load(Ordering::SeqCst) {
+            sidecar::kill_child(&mut child).await;
+            let _ = child.wait().await;
+            finish_cancelled(&app_task, &active_task, &id, run_id);
+            return;
+        }
+
         let prog_re = Regex::new(
-            r"^\[download\]\s+(\d+(?:\.\d+)?)% of\s+(\S+)(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?",
+            r"^\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+(?:~\s*)?(\S+)(?:\s+at\s+(.+?)(?:\s+ETA\s+(\S+))?)?$",
         )
         .expect("progress regex");
-        let dest_re =
-            Regex::new(r"^\[download\] Destination: (.+)$").expect("dest regex");
-        let merge_re = Regex::new(r#"^\[(?:Merger|ExtractAudio|VideoConvertor)\][^"]*"([^"]+)""#)
-            .expect("merge regex");
+        let dest_re = Regex::new(
+            r"^\[download\]\s+(?:Destination:\s+(.+)|(.+?)\s+has already been downloaded)$",
+        )
+        .expect("dest regex");
+        let merge_re = Regex::new(
+            r#"^\[(?:Merger|ExtractAudio|VideoConvertor)\]\s+(?:Merging formats into\s+"([^"]+)"|Destination:\s+(.+))$"#,
+        )
+        .expect("merge regex");
 
         let mut final_path: Option<String> = None;
         let mut last_error_lines: Vec<String> = Vec::new();
+        let is_merging = Arc::new(AtomicBool::new(false));
 
         // Take stdout for the progress loop; drain stderr separately so a
         // chatty yt-dlp can never block on a full pipe.
-        let (stdout_lines, stderr_handle) = {
-            let mut guard = handle.lock().await;
-            let stdout = guard.stdout.take().map(BufReader::new);
-            let stderr = guard.stderr.take();
-            let lines = stdout.map(|r| r.lines());
-            let app_err = app_task.clone();
-            let id_err = id.clone();
-            let drain = tokio::spawn(async move {
-                let mut tail: Vec<String> = Vec::new();
-                if let Some(s) = stderr {
-                    let mut r = BufReader::new(s).lines();
-                    while let Ok(Some(line)) = r.next_line().await {
-                        let t = line.trim().to_string();
-                        if t.is_empty() {
-                            continue;
-                        }
-                        if t.contains("ERROR") || t.contains("WARNING: ") {
-                            // Surface warnings live as detail updates.
-                            emit_progress(
-                                &app_err,
-                                &ProgressEvent {
-                                    id: id_err.clone(),
-                                    percent: None,
-                                    total: None,
-                                    speed: None,
-                                    eta: None,
-                                    status: "downloading".to_string(),
-                                    detail: Some(t.clone()),
-                                },
-                            );
-                        }
-                        tail.push(t);
-                        if tail.len() > 20 {
-                            tail.remove(0);
+        let stdout = child.stdout.take().map(BufReader::new);
+        let stderr = child.stderr.take();
+        let app_err = app_task.clone();
+        let id_err = id.clone();
+        let merging_err = is_merging.clone();
+        let stderr_handle = tokio::spawn(async move {
+            let mut errors: Vec<String> = Vec::new();
+            let mut tail: Vec<String> = Vec::new();
+            if let Some(s) = stderr {
+                let mut r = BufReader::new(s).lines();
+                while let Ok(Some(line)) = r.next_line().await {
+                    let t = line.trim().to_string();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if t.contains("ERROR") {
+                        errors.push(t.clone());
+                        if errors.len() > 20 {
+                            errors.remove(0);
                         }
                     }
+                    if t.contains("ERROR") || t.contains("WARNING: ") {
+                        let status = if merging_err.load(Ordering::Relaxed) {
+                            "merging"
+                        } else {
+                            "downloading"
+                        };
+                        emit_progress(
+                            &app_err,
+                            &ProgressEvent {
+                                id: id_err.clone(),
+                                percent: None,
+                                total: None,
+                                speed: None,
+                                eta: None,
+                                status: status.to_string(),
+                                detail: Some(t.clone()),
+                            },
+                        );
+                    }
+                    tail.push(t);
+                    if tail.len() > 20 {
+                        tail.remove(0);
+                    }
                 }
-                tail
-            });
-            (lines, drain)
-        };
+            }
+            (errors, tail)
+        });
 
-        if let Some(mut lines) = stdout_lines {
+        if let Some(stdout_reader) = stdout {
+            let mut lines = stdout_reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let t = line.trim();
                 if t.is_empty() {
                     continue;
                 }
                 if let Some(caps) = dest_re.captures(t) {
-                    if let Some(m) = caps.get(1) {
+                    if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
                         final_path = Some(strip_quotes(m.as_str()));
                     }
                     continue;
                 }
                 if let Some(caps) = merge_re.captures(t) {
-                    if let Some(m) = caps.get(1) {
+                    if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
                         final_path = Some(strip_quotes(m.as_str()));
                     }
+                    is_merging.store(true, Ordering::Relaxed);
                     emit_progress(
                         &app_task,
                         &ProgressEvent {
@@ -737,40 +826,46 @@ pub async fn start_download_impl(
             }
         }
 
-        let stderr_tail = stderr_handle.await.unwrap_or_default();
+        let (stderr_errors, stderr_tail) = stderr_handle.await.unwrap_or_default();
         if last_error_lines.is_empty() {
-            last_error_lines = stderr_tail
-                .into_iter()
-                .filter(|l| l.contains("ERROR"))
-                .collect();
+            last_error_lines = if !stderr_errors.is_empty() {
+                stderr_errors
+            } else {
+                stderr_tail
+            };
         }
 
-        let status = {
-            let mut guard = handle.lock().await;
-            guard.wait().await.ok()
-        };
+        // Wait on the child directly (no lock held — cancel_download_impl kills by pid).
+        let status = child.wait().await.ok();
         let success = status.map(|s| s.success()).unwrap_or(false);
-        let was_cancelled = cancelled.load(Ordering::SeqCst);
 
-        // Release the slot so retries start clean — but only if the entry is
-        // still ours. Cancel removes the entry up front; a retry racing the
-        // old task's exit must not have its fresh entry deleted here.
-        if let Ok(mut map) = active_task.lock() {
-            let ours = map
-                .get(&id)
-                .map(|a| Arc::ptr_eq(&a.child, &handle))
-                .unwrap_or(false);
-            if ours {
-                map.remove(&id);
+        // Read `cancelled` AFTER cleaning up under `active` lock so
+        // `cancel_download_impl` cannot race terminal event emission.
+        let (was_cancelled, superseded) = {
+            let mut superseded = false;
+            if let Ok(mut map) = active_task.lock() {
+                match map.get(&id) {
+                    Some(a) if a.run_id == run_id => {
+                        map.remove(&id);
+                    }
+                    Some(_) => {
+                        superseded = true;
+                    }
+                    None => {}
+                }
             }
-        }
+            (cancelled.load(Ordering::SeqCst), superseded)
+        };
+
         if was_cancelled {
-            let _ = app_task.emit("download-cancelled", DoneEvent { id: id.clone(), path: None });
+            if !superseded {
+                let _ = app_task.emit("download-cancelled", DoneEvent { id, path: None });
+            }
         } else if success {
             let _ = app_task.emit(
                 "download-complete",
                 DoneEvent {
-                    id: id.clone(),
+                    id,
                     path: final_path,
                 },
             );
@@ -783,33 +878,56 @@ pub async fn start_download_impl(
                         .map(|s| format!("yt-dlp exited with {s}"))
                         .unwrap_or_else(|| "download failed".to_string())
                 });
-            let _ = app_task.emit(
-                "download-error",
-                FailEvent {
-                    id: id.clone(),
-                    error,
-                },
-            );
+            let _ = app_task.emit("download-error", FailEvent { id, error });
         }
     });
 
     Ok(())
 }
 
-pub async fn cancel_download_impl(active: &ActiveMap, id: &str) -> Result<bool, String> {
-    // Take the entry out of the map first so a retry can start immediately
-    // even while the old process is still dying.
-    let entry = {
-        let mut map = active.lock().map_err(|e| format!("lock: {e}"))?;
-        match map.remove(id) {
-            Some(a) => (a.child.clone(), a.cancelled.clone()),
-            None => return Ok(false),
+fn cleanup_active(active: &ActiveMap, id: &str, run_id: u64) -> bool {
+    let mut superseded = false;
+    if let Ok(mut map) = active.lock() {
+        match map.get(id) {
+            Some(a) if a.run_id == run_id => {
+                map.remove(id);
+            }
+            Some(_) => {
+                superseded = true;
+            }
+            None => {}
         }
+    }
+    superseded
+}
+
+fn finish_cancelled(app: &AppHandle, active: &ActiveMap, id: &str, run_id: u64) {
+    let superseded = cleanup_active(active, id, run_id);
+    if !superseded {
+        let _ = app.emit(
+            "download-cancelled",
+            DoneEvent {
+                id: id.to_string(),
+                path: None,
+            },
+        );
+    }
+}
+
+pub async fn cancel_download_impl(active: &ActiveMap, id: &str) -> Result<bool, String> {
+    // Remove and mark cancelled atomically under `active` lock so a newly
+    // spawned retry can start immediately and cannot race terminal events.
+    let pid = {
+        let mut map = active.lock().map_err(|e| format!("lock: {e}"))?;
+        let Some(entry) = map.remove(id) else {
+            return Ok(false);
+        };
+        entry.cancelled.store(true, Ordering::SeqCst);
+        entry.pid.lock().ok().and_then(|g| *g)
     };
-    let (child, flag) = entry;
-    flag.store(true, Ordering::SeqCst);
-    let mut guard = child.lock().await;
-    sidecar::kill_child(&mut guard).await;
+    if let Some(pid) = pid {
+        let _ = sidecar::kill_pid(pid).await;
+    }
     Ok(true)
 }
 
@@ -878,6 +996,7 @@ mod tests {
         );
         for tuned in [
             vec!["-N", "8"],
+            vec!["-N8"],
             vec!["--concurrent-fragments", "8"],
             vec!["--concurrent-fragments=8"],
         ] {
@@ -889,6 +1008,7 @@ mod tests {
     #[test]
     fn strips_selection_args_from_metadata_fetch() {
         let args: Vec<String> = ["--socket-timeout", "30", "-f", "bv[height<=720]",
+            "-f22", "-I1", "--format=best",
             "--extractor-args", "youtube:player-client=default",
             "--match-filter", "duration>60", "--format-sort", "res",
             "--min-views", "1000", "--remux-video", "mkv"]
@@ -898,5 +1018,49 @@ mod tests {
             "youtube:player-client=default", "--format-sort", "res", "--remux-video", "mkv"]
             .iter().map(|s| s.to_string()).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn parses_progress_approx_and_unknown_speed() {
+        let prog_re = Regex::new(
+            r"^\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+(?:~\s*)?(\S+)(?:\s+at\s+(.+?)(?:\s+ETA\s+(\S+))?)?$",
+        )
+        .unwrap();
+        let (pct, total, speed, eta) = parse_progress_line(
+            &prog_re,
+            "[download]  42.3% of ~  123.45MiB at  4.50MiB/s ETA 00:12",
+        )
+        .unwrap();
+        assert_eq!(pct, 42.3);
+        assert_eq!(total.as_deref(), Some("123.45MiB"));
+        assert_eq!(speed.as_deref(), Some("4.50MiB/s"));
+        assert_eq!(eta.as_deref(), Some("00:12"));
+
+        let (pct2, total2, speed2, eta2) = parse_progress_line(
+            &prog_re,
+            "[download]  10.0% of 50.00MiB at Unknown B/s ETA Unknown",
+        )
+        .unwrap();
+        assert_eq!(pct2, 10.0);
+        assert_eq!(total2.as_deref(), Some("50.00MiB"));
+        assert_eq!(speed2, None);
+        assert_eq!(eta2, None);
+    }
+
+    #[test]
+    fn matches_quoted_and_unquoted_postprocess_destinations() {
+        let merge_re = Regex::new(
+            r#"^\[(?:Merger|ExtractAudio|VideoConvertor)\]\s+(?:Merging formats into\s+"([^"]+)"|Destination:\s+(.+))$"#,
+        )
+        .unwrap();
+        let m1 = merge_re
+            .captures(r#"[Merger] Merging formats into "D:/Videos/test.mp4""#)
+            .unwrap();
+        assert_eq!(m1.get(1).unwrap().as_str(), "D:/Videos/test.mp4");
+
+        let m2 = merge_re
+            .captures("[ExtractAudio] Destination: D:/Videos/test.mp3")
+            .unwrap();
+        assert_eq!(m2.get(2).unwrap().as_str(), "D:/Videos/test.mp3");
     }
 }

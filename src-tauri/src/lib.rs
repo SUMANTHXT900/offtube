@@ -31,50 +31,62 @@ fn save_settings(
     app: AppHandle,
     patch: settings::SettingsPatch,
 ) -> Result<settings::Settings, String> {
-    let mut current = settings::load_settings(&app);
-    if let Some(v) = patch.download_dir {
-        current.download_dir = v;
+    let frag_changed = patch.concurrent_fragments.is_some();
+    let updated = settings::update_settings(&app, |current| {
+        if let Some(v) = patch.download_dir {
+            current.download_dir = v.filter(|s| !s.trim().is_empty());
+        }
+        if let Some(v) = patch.prefer_nightly {
+            current.prefer_nightly = v;
+        }
+        if let Some(v) = patch.extra_args {
+            current.extra_args = v;
+        }
+        if let Some(v) = patch.last_engine_check {
+            current.last_engine_check = v;
+        }
+        if let Some(v) = patch.concurrent_fragments {
+            current.concurrent_fragments = v.map(|n| n.clamp(1, 16));
+        }
+        if let Some(v) = patch.autofetch {
+            current.autofetch = v;
+        }
+        if let Some(v) = patch.last_speed_mbps {
+            current.last_speed_mbps = v;
+        }
+        if let Some(v) = patch.last_speed_check {
+            current.last_speed_check = v;
+        }
+    })?;
+    if frag_changed {
+        net::emit_bandwidth_status(&app, &updated);
     }
-    if let Some(v) = patch.prefer_nightly {
-        current.prefer_nightly = v;
-    }
-    if let Some(v) = patch.extra_args {
-        current.extra_args = v;
-    }
-    if let Some(v) = patch.last_engine_check {
-        current.last_engine_check = v;
-    }
-    if let Some(v) = patch.concurrent_fragments {
-        current.concurrent_fragments = v;
-    }
-    if let Some(v) = patch.autofetch {
-        current.autofetch = v;
-    }
-    if let Some(v) = patch.last_speed_mbps {
-        current.last_speed_mbps = v;
-    }
-    if let Some(v) = patch.last_speed_check {
-        current.last_speed_check = v;
-    }
-    settings::save_settings(&app, &current)?;
-    Ok(current)
+    Ok(updated)
 }
 
 #[tauri::command]
-fn get_download_dir(app: AppHandle) -> Result<String, String> {
+async fn get_download_dir(app: AppHandle) -> Result<String, String> {
     settings::effective_download_dir(&app)
 }
 
 #[tauri::command]
-fn pick_download_dir(app: AppHandle) -> Result<Option<String>, String> {
+async fn pick_download_dir(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app.dialog().file().blocking_pick_folder();
-    Ok(picked.map(|p| p.to_string()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app.dialog().file().blocking_pick_folder();
+        picked.map(|p| p.to_string())
+    })
+    .await
+    .map_err(|e| format!("folder picker: {e}"))
 }
 
 #[tauri::command]
 fn open_path(app: AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err("file or folder no longer exists".to_string());
+    }
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|e| format!("open: {e}"))
@@ -127,12 +139,13 @@ async fn bandwidth_status(app: AppHandle) -> net::BandwidthStatus {
 }
 
 /// Manual "check speed now" from Settings: fresh probe, stamped cache,
-///
 /// and the Auto decision the next download will use.
 #[tauri::command]
-async fn reprobe_bandwidth(app: AppHandle) -> net::BandwidthStatus {
-    let _ = net::probe_now(&app).await;
-    net::bandwidth_status(&app)
+async fn reprobe_bandwidth(app: AppHandle) -> Result<net::BandwidthStatus, String> {
+    if net::probe_now(&app).await.is_none() {
+        return Err("Speed check failed (offline or probe unreachable)".to_string());
+    }
+    Ok(net::bandwidth_status(&app))
 }
 
 #[tauri::command]

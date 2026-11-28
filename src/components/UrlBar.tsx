@@ -3,35 +3,31 @@ import { ArrowDownToLine, Link2 } from "lucide-react";
 import { useQueue } from "../stores/useQueue";
 import { useSettings } from "../stores/useSettings";
 
-const URL_HINT = /(youtube\.com|youtu\.be|v=|youtu\.be\/|shorts\/|live\/)/i;
+const URL_HINT = /^https?:\/\/\S+/i;
 
 export function UrlBar() {
   const [url, setUrl] = useState("");
-  const [busy, setBusy] = useState(false);
   const fetchUrl = useQueue((s) => s.fetchUrl);
   const autofetch = useSettings((s) => s.autofetch);
 
-  const submit = async (raw?: string) => {
+  const submit = (raw?: string) => {
     const trimmed = (raw ?? url).trim();
-    if (!trimmed || busy) return;
-    setBusy(true);
-    try {
-      await fetchUrl(trimmed);
+    if (!trimmed) return;
+    if (raw === undefined || trimmed === url.trim()) {
       setUrl("");
-    } finally {
-      setBusy(false);
     }
+    void fetchUrl(trimmed);
   };
 
   const onPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     if (!autofetch) return;
     const text = e.clipboardData.getData("text").trim();
-    // Only autofetch when the paste looks like a video link — plain text
+    // Only autofetch when the paste looks like a web link — plain text
     // stays editable so a stray paste never fires a fetch.
-    if (text && URL_HINT.test(text) && !busy) {
+    if (text && URL_HINT.test(text)) {
       e.preventDefault();
-      setUrl(text);
-      void submit(text);
+      setUrl("");
+      void fetchUrl(text);
     }
   };
 
@@ -54,17 +50,17 @@ export function UrlBar() {
         />
         <button
           onClick={() => submit()}
-          disabled={!url.trim() || busy}
+          disabled={!url.trim()}
           className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-400 px-3.5 text-[13px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <ArrowDownToLine size={15} />
-          {busy ? "Fetching…" : "Fetch"}
+          Fetch
         </button>
       </div>
       <p className="mt-2 font-mono text-[11px] leading-relaxed text-zinc-600">
         {autofetch
           ? "Pasting a link fetches it instantly — toggle in settings."
-          : "Single videos in v0.1 — playlists, subtitles and audio-extract UI land in v0.2."}
+          : "Single videos in v0.1 — playlists and subtitles land in v0.2."}
       </p>
     </div>
   );

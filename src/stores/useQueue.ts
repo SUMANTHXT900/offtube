@@ -72,15 +72,17 @@ let seq = 0;
 const nextId = () =>
   `q_${Date.now().toString(36)}_${(seq++).toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
-/** Default keys: video starts at Best, audio at Original. */
+/** Default keys: video starts at Best, audio at Original (audio mode when video-less). */
 export function defaultKeys(meta: Pick<VideoMetadata, "formats" | "duration">): {
   mode: PickerMode;
   videoKey: SelKey;
   audioKey: SelKey;
 } {
   const ladder = buildLadder(meta.formats, meta.duration);
+  const mode: PickerMode =
+    ladder.videoRows.length === 0 && ladder.audioRows.length > 0 ? "audio" : "video";
   return {
-    mode: "video",
+    mode,
     videoKey: "best",
     audioKey:
       ladder.audioRows.find((r) => r.key === "audio:original")?.key ??
@@ -96,6 +98,7 @@ export function activeKey(item: Pick<QueueItem, "mode" | "videoKey" | "audioKey"
 
 function metaToItem(id: string, url: string, meta: VideoMetadata): QueueItem {
   const keys = defaultKeys(meta);
+  const active = keys.mode === "video" ? keys.videoKey : keys.audioKey;
   return {
     id,
     url: meta.webpageUrl || url,
@@ -107,7 +110,7 @@ function metaToItem(id: string, url: string, meta: VideoMetadata): QueueItem {
     viewCount: meta.viewCount,
     formats: meta.formats,
     ...keys,
-    audioOnly: false,
+    audioOnly: selectorForKey(active, meta.formats).audioOnly,
     progress: null,
     createdAt: Date.now(),
   };
@@ -179,7 +182,19 @@ export const useQueue = create<QueueState>()(
     set((s) => ({
       items: s.items.map((it) =>
         it.id === id
-          ? { ...it, status: "downloading" as const, progress: 0, error: null, outputPath: null, audioOnly }
+          ? {
+              ...it,
+              status: "downloading" as const,
+              progress: null,
+              speed: null,
+              eta: null,
+              total: null,
+              detail: null,
+              stage: null,
+              error: null,
+              outputPath: null,
+              audioOnly,
+            }
           : it,
       ),
     }));
@@ -207,8 +222,13 @@ export const useQueue = create<QueueState>()(
     }
   },
 
-  remove: (id: string) =>
-    set((s) => ({ items: s.items.filter((it) => it.id !== id) })),
+  remove: (id: string) => {
+    const item = get().items.find((it) => it.id === id);
+    if (item && (item.status === "downloading" || item.status === "merging")) {
+      api.cancelDownload(id).catch(() => {});
+    }
+    set((s) => ({ items: s.items.filter((it) => it.id !== id) }));
+  },
 
   clearFinished: () =>
     set((s) => ({
@@ -222,14 +242,15 @@ export const useQueue = create<QueueState>()(
       items: s.items.map((it) => {
         if (it.id !== id) return it;
         if (it.status !== "downloading" && it.status !== "merging") return it;
+        const nextStatus = p.status === "merging" ? ("merging" as const) : it.status;
         return {
           ...it,
-          status: p.status === "merging" ? ("merging" as const) : it.status,
+          status: nextStatus,
           progress: p.percent ?? it.progress,
-          speed: p.speed ?? it.speed,
-          eta: p.eta ?? it.eta,
-          total: p.total ?? it.total,
-          detail: p.detail ?? it.detail,
+          speed: p.speed !== undefined ? p.speed : it.speed,
+          eta: p.eta !== undefined ? p.eta : it.eta,
+          total: p.total !== undefined ? p.total : it.total,
+          detail: p.detail !== undefined ? p.detail : it.detail,
         };
       }),
     })),
@@ -244,8 +265,16 @@ export const useQueue = create<QueueState>()(
   markDone: (id, path) =>
     set((s) => ({
       items: s.items.map((it) =>
-        it.id === id
-          ? { ...it, status: "completed" as const, progress: 100, outputPath: path ?? null, speed: null, eta: null }
+        it.id === id && (it.status === "downloading" || it.status === "merging")
+          ? {
+              ...it,
+              status: "completed" as const,
+              progress: 100,
+              outputPath: path ?? null,
+              speed: null,
+              eta: null,
+              detail: null,
+            }
           : it,
       ),
     })),
@@ -253,14 +282,18 @@ export const useQueue = create<QueueState>()(
   markFailed: (id, error) =>
     set((s) => ({
       items: s.items.map((it) =>
-        it.id === id ? { ...it, status: "error" as const, error } : it,
+        it.id === id
+          ? { ...it, status: "error" as const, error, speed: null, eta: null }
+          : it,
       ),
     })),
 
   markCancelled: (id) =>
     set((s) => ({
       items: s.items.map((it) =>
-        it.id === id ? { ...it, status: "cancelled" as const, speed: null, eta: null } : it,
+        it.id === id && (it.status === "downloading" || it.status === "merging")
+          ? { ...it, status: "cancelled" as const, speed: null, eta: null, detail: null }
+          : it,
       ),
     })),
     }),

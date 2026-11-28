@@ -24,12 +24,16 @@ function StatusLine({ item }: { item: QueueItem }) {
     case "fetching":
       return <span className={cls}>resolving metadata…</span>;
     case "downloading":
+      if (item.progress == null) {
+        return <span className={`${cls} text-zinc-300`}>{item.detail ?? "starting…"}</span>;
+      }
       return (
         <span className={`${cls} text-zinc-300`}>
-          {item.progress != null ? `${item.progress.toFixed(1)}%` : "starting…"}
+          {`${item.progress.toFixed(1)}%`}
           {item.total ? ` of ${item.total}` : ""}
           {item.speed ? ` · ${item.speed}` : ""}
           {item.eta ? ` · ETA ${item.eta}` : ""}
+          {item.detail ? ` · ${item.detail}` : ""}
         </span>
       );
     case "merging":
@@ -253,8 +257,15 @@ function QualityPicker({ item }: { item: QueueItem }) {
                 return (
                   <tr
                     key={f.formatId}
+                    tabIndex={0}
                     onClick={() => setSelKey(item.id, ckey)}
-                    className={`cursor-pointer border-t border-zinc-800/60 transition-colors ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelKey(item.id, ckey);
+                      }
+                    }}
+                    className={`cursor-pointer border-t border-zinc-800/60 transition-colors focus:outline-none focus:ring-1 focus:ring-emerald-400/60 ${
                       selected ? "bg-emerald-400/10 text-emerald-200" : "text-zinc-400 hover:bg-zinc-800/60"
                     }`}
                   >
@@ -314,6 +325,11 @@ function QueueRow({ item }: { item: QueueItem }) {
 
   const active = item.status === "downloading" || item.status === "merging";
   const pct = item.progress ?? (item.status === "completed" ? 100 : 0);
+  const ladder = useMemo(
+    () => buildLadder(item.formats, item.duration),
+    [item.formats, item.duration],
+  );
+  const hasDownloadable = ladder.videoRows.length > 0 || ladder.audioRows.length > 0;
   const pickable =
     (item.status === "ready" || item.status === "error" || item.status === "cancelled") &&
     item.formats.length > 0;
@@ -394,8 +410,9 @@ function QueueRow({ item }: { item: QueueItem }) {
               item.title ? (
                 <button
                   onClick={() => enqueue(item.id)}
+                  disabled={!hasDownloadable}
                   title="Resume from where it stopped (--continue)"
-                  className="flex items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300"
+                  className="flex items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Download size={13} /> resume
                 </button>
@@ -422,11 +439,12 @@ function QueueRow({ item }: { item: QueueItem }) {
                 <X size={13} /> stop
               </button>
             ) : (
-              (item.status === "ready" || item.status === "cancelled") && (
+              item.status === "ready" && (
                 <button
                   onClick={() => enqueue(item.id)}
+                  disabled={!hasDownloadable}
                   title="Download"
-                  className="flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-[12px] font-semibold text-zinc-950 transition hover:bg-white"
+                  className="flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Download size={13} /> get
                 </button>

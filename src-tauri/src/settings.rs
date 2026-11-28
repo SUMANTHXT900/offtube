@@ -10,13 +10,26 @@
 //! }
 //! ```
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 const SETTINGS_FILE: &str = "offtube-settings.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Serializes all read-modify-write cycles on `offtube-settings.json` so
+/// concurrent background probes, engine checks, and UI saves cannot race.
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub download_dir: Option<String>,
@@ -26,7 +39,7 @@ pub struct Settings {
     pub extra_args: String,
     #[serde(default)]
     pub last_engine_check: Option<i64>,
-    /// DASH/HLS fragments downloaded at once. None = 4 (app default).
+    /// DASH/HLS fragments downloaded at once. None = Auto (speed-probed).
     #[serde(default)]
     pub concurrent_fragments: Option<u32>,
     /// Fetch metadata as soon as a link is pasted. None = true.
@@ -39,30 +52,23 @@ pub struct Settings {
     pub last_speed_check: Option<i64>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            download_dir: None,
-            prefer_nightly: false,
-            extra_args: String::new(),
-            last_engine_check: None,
-            concurrent_fragments: None,
-            autofetch: None,
-            last_speed_mbps: None,
-            last_speed_check: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SettingsPatch {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub download_dir: Option<Option<String>>,
+    #[serde(default)]
     pub prefer_nightly: Option<bool>,
+    #[serde(default)]
     pub extra_args: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_engine_check: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub concurrent_fragments: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub autofetch: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_speed_mbps: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_speed_check: Option<Option<i64>>,
 }
 
@@ -74,7 +80,7 @@ pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join(SETTINGS_FILE))
 }
 
-pub fn load_settings(app: &AppHandle) -> Settings {
+fn load_settings_unlocked(app: &AppHandle) -> Settings {
     let path = match settings_path(app) {
         Ok(p) => p,
         Err(_) => return Settings::default(),
@@ -83,31 +89,72 @@ pub fn load_settings(app: &AppHandle) -> Settings {
         Ok(b) => b,
         Err(_) => return Settings::default(),
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("offtube: corrupt settings file {}: {e}", path.display());
+            Settings::default()
+        }
+    }
 }
 
-pub fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+fn save_settings_unlocked(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     let path = settings_path(app)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir settings: {e}"))?;
     }
     let tmp = path.with_extension("json.tmp");
+    let bak = path.with_extension("json.bak");
     let data = serde_json::to_string_pretty(settings).map_err(|e| format!("encode: {e}"))?;
     std::fs::write(&tmp, data).map_err(|e| format!("write tmp: {e}"))?;
-    // Atomic-ish swap on the same volume.
+
+    if std::fs::rename(&tmp, &path).is_ok() {
+        return Ok(());
+    }
+
+    // Fallback for platforms/filesystems where rename fails over an existing file:
+    // keep a backup until the new file is in place so settings are never lost.
+    let backed_up = if path.exists() {
+        let _ = std::fs::remove_file(&bak);
+        std::fs::rename(&path, &bak).is_ok()
+    } else {
+        false
+    };
     match std::fs::rename(&tmp, &path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = std::fs::remove_file(&path);
-            std::fs::rename(&tmp, &path).map_err(|e| format!("swap settings: {e}"))
+        Ok(()) => {
+            if backed_up {
+                let _ = std::fs::remove_file(&bak);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if backed_up {
+                let _ = std::fs::rename(&bak, &path);
+            }
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("swap settings: {e}"))
         }
     }
 }
 
-/// Effective fragment parallelism: explicit user value clamped to 1..=16,
-/// else the cached Auto probe, else 4.
-pub fn effective_fragments(app: &AppHandle) -> u32 {
-    let s = load_settings(app);
+pub fn load_settings(app: &AppHandle) -> Settings {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_settings_unlocked(app)
+}
+
+/// Atomically load, mutate, and persist settings under `SETTINGS_LOCK`.
+pub fn update_settings<F>(app: &AppHandle, mutate: F) -> Result<Settings, String>
+where
+    F: FnOnce(&mut Settings),
+{
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = load_settings_unlocked(app);
+    mutate(&mut s);
+    save_settings_unlocked(app, &s)?;
+    Ok(s)
+}
+
+pub fn effective_fragments_from(s: &Settings) -> u32 {
     if let Some(n) = s.concurrent_fragments {
         return n.clamp(1, 16);
     }
@@ -117,6 +164,12 @@ pub fn effective_fragments(app: &AppHandle) -> u32 {
         }
     }
     4
+}
+
+/// Effective fragment parallelism: explicit user value clamped to 1..=16,
+/// else the cached Auto probe, else 4.
+pub fn effective_fragments(app: &AppHandle) -> u32 {
+    effective_fragments_from(&load_settings(app))
 }
 
 /// Default download location: ~/Videos/Offtube, falling back to ~/Downloads/Offtube.
@@ -137,4 +190,26 @@ pub fn effective_download_dir(app: &AppHandle) -> Result<String, String> {
         .unwrap_or_else(default_download_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir download dir: {e}"))?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_patch_distinguishes_absent_null_and_value() {
+        let p_absent: SettingsPatch = serde_json::from_str("{}").unwrap();
+        assert_eq!(p_absent.concurrent_fragments, None);
+        assert_eq!(p_absent.download_dir, None);
+
+        let p_null: SettingsPatch =
+            serde_json::from_str(r#"{"concurrent_fragments": null, "download_dir": null}"#).unwrap();
+        assert_eq!(p_null.concurrent_fragments, Some(None));
+        assert_eq!(p_null.download_dir, Some(None));
+
+        let p_val: SettingsPatch =
+            serde_json::from_str(r#"{"concurrent_fragments": 8, "download_dir": "D:/Vids"}"#).unwrap();
+        assert_eq!(p_val.concurrent_fragments, Some(Some(8)));
+        assert_eq!(p_val.download_dir, Some(Some("D:/Vids".to_string())));
+    }
 }

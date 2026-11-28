@@ -12,7 +12,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { timeAgo } from "../lib/format";
 import { FRAGMENT_OPTIONS, useSettings } from "../stores/useSettings";
 
@@ -102,30 +102,83 @@ function StatusRow({
   );
 }
 
-const SELECTION_FLAGS = ["-f", "--format", "--match-filter", "--match-filter-range"];
+const SELECTION_EXACT = new Set([
+  "-f",
+  "--format",
+  "--match-filter",
+  "--match-filter-range",
+  "-I",
+  "--playlist-items",
+  "--min-filesize",
+  "--max-filesize",
+  "--min-views",
+  "--max-views",
+]);
+
+function isSelectionFlag(token: string): boolean {
+  if (SELECTION_EXACT.has(token)) return true;
+  if (token.startsWith("--") && token.includes("=")) {
+    return SELECTION_EXACT.has(token.split("=", 1)[0]);
+  }
+  return (token.startsWith("-f") && token.length > 2) || (token.startsWith("-I") && token.length > 2);
+}
+
+function fmtMbps(mbps: number): string {
+  return mbps < 10 ? mbps.toFixed(1) : mbps.toFixed(0);
+}
 
 export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const s = useSettings();
-  const updating = s.busy === "update";
-  const checking = s.busy === "check";
+  const [, setTick] = useState(0);
+  const updating = !!s.busy.update;
+  const checking = !!s.busy.check;
   const prog = s.engineProgress;
   const flags = s.extraArgs.split(/\s+/).filter(Boolean);
-  const hasSelectionFlags = flags.some((f) => SELECTION_FLAGS.includes(f));
+  const hasSelectionFlags = flags.some(isSelectionFlag);
+  const effectiveFragments = s.fragments ?? s.bandwidth?.fragments ?? 4;
+
+  const handleClose = () => {
+    void s.flushExtraArgs();
+    onClose();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") handleClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const timer = setInterval(() => setTick((t) => t + 1), 30_000);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      clearInterval(timer);
+      void useSettings.getState().flushExtraArgs();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
-    <motion.aside
-      initial={{ x: 360, opacity: 0 }}
-      animate={{ x: 0, opacity: 1 }}
-      exit={{ x: 360, opacity: 0 }}
-      transition={{ type: "spring", stiffness: 380, damping: 36 }}
-      className="fixed right-0 top-0 z-40 flex h-full w-[372px] flex-col border-l border-zinc-800 bg-zinc-950"
-    >
+    <>
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        onClick={handleClose}
+        className="fixed inset-0 z-30 bg-black/40"
+        aria-hidden="true"
+      />
+      <motion.aside
+        initial={{ x: 360, opacity: 0 }}
+        animate={{ x: 0, opacity: 1 }}
+        exit={{ x: 360, opacity: 0 }}
+        transition={{ type: "spring", stiffness: 380, damping: 36 }}
+        className="fixed right-0 top-0 z-40 flex h-full w-[372px] flex-col border-l border-zinc-800 bg-zinc-950"
+      >
       <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
         <div>
           <h2 className="text-[14px] font-semibold text-zinc-100">Settings</h2>
           <p className="font-mono text-[10px] text-zinc-600">offtube v0.1 · tauri + yt-dlp</p>
         </div>
-        <button onClick={onClose} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200">
+        <button onClick={handleClose} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200">
           <X size={16} />
         </button>
       </div>
@@ -147,7 +200,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             </p>
             <button
               onClick={() => s.pickDir()}
-              disabled={s.busy === "pick"}
+              disabled={!!s.busy.pick}
               className="h-8 shrink-0 rounded-lg border border-zinc-700 px-3 text-[12px] text-zinc-300 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50"
             >
               Change
@@ -159,7 +212,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             <div className="flex gap-1 rounded-lg bg-zinc-900/80 p-1">
               <button
                 onClick={() => s.setFragments(null)}
-                title="Measure the line once a day and pick the count automatically"
+                title="Measure the line automatically and pick parallel connections"
                 className={`rounded-md px-2 py-1 font-mono text-[11px] transition ${
                   s.fragments == null
                     ? "bg-zinc-700 text-zinc-100"
@@ -186,25 +239,39 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
           <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-zinc-600">
             {s.fragments == null ? (
               s.bandwidth?.mbps != null ? (
-                <>Auto-adjusted to {s.bandwidth.fragments} parallel connections · line measures {s.bandwidth.mbps.toFixed(0)} Mbps{s.bandwidth.lastChecked ? ` · checked ${timeAgo(s.bandwidth.lastChecked)}` : ""} · re-checked on every download.</>
+                <>
+                  Auto-adjusted to {effectiveFragments} parallel connections · line measures{" "}
+                  {fmtMbps(s.bandwidth.mbps)} Mbps
+                  {s.bandwidth.lastChecked ? ` · checked ${timeAgo(s.bandwidth.lastChecked)}` : ""} ·
+                  re-checked on every download.
+                </>
               ) : (
-                <>Auto · measuring the line in the background, 4 connections until then.</>
+                <>Auto · measuring the line in the background, {effectiveFragments} connections until then.</>
               )
             ) : (
-              <>{s.fragments} DASH/HLS parts fetched at once — higher uses more bandwidth.</>
+              <>
+                {s.fragments} DASH/HLS parts fetched at once — higher uses more bandwidth.
+                {s.bandwidth?.mbps != null && (
+                  <>
+                    {" "}
+                    (line measured {fmtMbps(s.bandwidth.mbps)} Mbps
+                    {s.bandwidth.lastChecked ? ` · ${timeAgo(s.bandwidth.lastChecked)}` : ""})
+                  </>
+                )}
+              </>
             )}
           </p>
           <button
             onClick={() => s.reprobe()}
-            disabled={s.busy === "speed"}
+            disabled={!!s.busy.speed}
             className="mt-2 flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-200 active:scale-[0.98] disabled:opacity-50"
           >
-            {s.busy === "speed" ? (
+            {s.busy.speed ? (
               <Loader2 size={12} className="animate-spin" />
             ) : (
               <Gauge size={12} />
             )}
-            {s.busy === "speed" ? "Measuring…" : "Check speed now"}
+            {s.busy.speed ? "Measuring…" : "Check speed now"}
           </button>
 
           <div className="mt-3 flex items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
@@ -294,7 +361,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
               <button
                 onClick={() => s.runUpdate()}
                 disabled={
-                  updating || (s.updateCheck != null && !s.updateCheck.updateAvailable)
+                  checking || updating || (s.updateCheck != null && !s.updateCheck.updateAvailable)
                 }
                 className="flex flex-[1.4] items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-2 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300 active:scale-[0.98] disabled:opacity-40"
               >
@@ -372,14 +439,14 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             className={`rounded-xl border p-3 ${
-              s.notice.toLowerCase().includes("fail")
+              s.noticeTone === "error"
                 ? "border-red-500/30 bg-red-500/5"
                 : "border-zinc-800 bg-zinc-900/60"
             }`}
           >
             <p
               className={`font-mono text-[11px] leading-relaxed ${
-                s.notice.toLowerCase().includes("fail") ? "text-red-300" : "text-zinc-300"
+                s.noticeTone === "error" ? "text-red-300" : "text-zinc-300"
               }`}
             >
               {s.notice}
@@ -396,11 +463,12 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         <div className="flex items-center gap-2 rounded-xl border border-zinc-800/70 px-3.5 py-3">
           <Gauge size={13} className="shrink-0 text-zinc-600" />
           <p className="font-mono text-[10px] leading-relaxed text-zinc-600">
-            Fragment downloads run {(s.bandwidth?.fragments ?? s.fragments ?? 4)}-way
-            parallel; the engine re-checks itself at most once a day.
+            Fragment downloads run {effectiveFragments}-way parallel; the engine re-checks
+            itself at most once a day.
           </p>
         </div>
       </div>
     </motion.aside>
+    </>
   );
 }

@@ -5,7 +5,15 @@ import { useEffect, useState } from "react";
 import { Queue } from "./components/Queue";
 import { EngineDot, SettingsPanel } from "./components/Settings";
 import { UrlBar } from "./components/UrlBar";
-import type { DoneEvent, EngineProgress, FailEvent, FetchProgress, ProgressEvent } from "./lib/tauri";
+import type {
+  BandwidthStatus,
+  DoneEvent,
+  EngineProgress,
+  EngineStatus,
+  FailEvent,
+  FetchProgress,
+  ProgressEvent,
+} from "./lib/tauri";
 import { useQueue } from "./stores/useQueue";
 import { useSettings } from "./stores/useSettings";
 
@@ -22,37 +30,45 @@ export default function App() {
 
   useEffect(() => {
     const qs = useQueue.getState();
-    const ss = () => useSettings.getState().load().catch(() => {});
     const unlisteners: Array<() => void> = [];
     let alive = true;
 
     (async () => {
-      unlisteners.push(
-        await listen<ProgressEvent>("download-progress", (e) =>
+      const regs = await Promise.all([
+        listen<ProgressEvent>("download-progress", (e) =>
           qs.applyProgress(e.payload.id, e.payload),
         ),
-        await listen<DoneEvent>("download-complete", (e) =>
+        listen<DoneEvent>("download-complete", (e) =>
           qs.markDone(e.payload.id, e.payload.path),
         ),
-        await listen<FailEvent>("download-error", (e) =>
+        listen<FailEvent>("download-error", (e) =>
           qs.markFailed(e.payload.id, e.payload.error),
         ),
-        await listen<DoneEvent>("download-cancelled", (e) =>
+        listen<DoneEvent>("download-cancelled", (e) =>
           qs.markCancelled(e.payload.id),
         ),
-        await listen("engine-status", () => ss()),
-        await listen<FetchProgress>("fetch-progress", (e) =>
+        listen<EngineStatus>("engine-status", (e) =>
+          useSettings.getState().setEngine(e.payload),
+        ),
+        listen<BandwidthStatus>("bandwidth-status", (e) =>
+          useSettings.getState().setBandwidth(e.payload),
+        ),
+        listen<FetchProgress>("fetch-progress", (e) =>
           qs.applyFetchStage(e.payload.id, e.payload.stage),
         ),
-        await listen<EngineProgress>("engine-progress", (e) =>
+        listen<EngineProgress>("engine-progress", (e) =>
           useSettings.getState().setEngineProgress(e.payload),
         ),
-      );
+      ]);
+      if (!alive) {
+        regs.forEach((u) => u());
+        return;
+      }
+      unlisteners.push(...regs);
     })();
 
     return () => {
       alive = false;
-      void alive;
       unlisteners.forEach((u) => u());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

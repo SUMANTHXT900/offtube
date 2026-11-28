@@ -42,6 +42,17 @@ pub fn user_tool_path(app: &AppHandle, tool: &str) -> Result<PathBuf, String> {
     Ok(user_bin_dir(app)?.join(exe_name(tool)))
 }
 
+fn is_matching_bundled_binary(name: &str, tool: &str) -> bool {
+    let lower = name.to_lowercase();
+    if cfg!(target_os = "windows") && !lower.ends_with(".exe") {
+        return false;
+    }
+    let exe = exe_name(tool).to_lowercase();
+    lower == exe
+        || lower.starts_with(&format!("{tool}-"))
+        || lower.starts_with(&format!("{tool}_"))
+}
+
 /// Directory that holds the bundled (read-only) sidecars, if resolvable.
 pub fn bundled_tool_path(app: &AppHandle, tool: &str) -> Option<PathBuf> {
     let exe = exe_name(tool);
@@ -54,12 +65,12 @@ pub fn bundled_tool_path(app: &AppHandle, tool: &str) -> Option<PathBuf> {
         }
         if let Ok(entries) = std::fs::read_dir(resource_dir.join("binaries")) {
             for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str() {
-                    let lower = name.to_lowercase();
-                    if lower.starts_with(&format!("{tool}-"))
-                        || lower.starts_with(&format!("{tool}_"))
-                    {
-                        return Some(entry.path());
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if is_matching_bundled_binary(name, tool) {
+                            return Some(p);
+                        }
                     }
                 }
             }
@@ -67,16 +78,18 @@ pub fn bundled_tool_path(app: &AppHandle, tool: &str) -> Option<PathBuf> {
     }
 
     // Dev layout: src-tauri/binaries/<tool>[-<triple>].exe
-    let dev_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
-    if let Ok(entries) = std::fs::read_dir(&dev_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                let lower = name.to_lowercase();
-                if lower == exe.to_lowercase()
-                    || lower.starts_with(&format!("{tool}-"))
-                    || lower.starts_with(&format!("{tool}_"))
-                {
-                    return Some(entry.path());
+    #[cfg(debug_assertions)]
+    {
+        let dev_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        if let Ok(entries) = std::fs::read_dir(&dev_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if is_matching_bundled_binary(name, tool) {
+                            return Some(p);
+                        }
+                    }
                 }
             }
         }
@@ -139,6 +152,7 @@ pub fn augmented_path(app: &AppHandle) -> String {
     if let Ok(res) = app.path().resource_dir() {
         dirs.push(res.join("binaries"));
     }
+    #[cfg(debug_assertions)]
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries"));
 
     let sep = if cfg!(target_os = "windows") {
@@ -155,21 +169,42 @@ pub fn augmented_path(app: &AppHandle) -> String {
     format!("{extra}{sep}{current}")
 }
 
-/// Kill a spawned tool with its whole process tree. On Windows a plain
-/// Child::kill leaves ffmpeg orphans behind once a merge has started, so the
-/// tree is torn down via taskkill and Child::kill is only the fallback.
-/// Never errors — callers treat cancel as fire-and-forget.
-pub async fn kill_child(child: &mut tokio::process::Child) {
+/// Kill a process tree by PID (without needing to hold a Child lock).
+pub async fn kill_pid(pid: u32) -> bool {
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
-        let res = tokio::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
+    {
+        let mut cmd = base_command(&PathBuf::from("taskkill"));
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(status) = cmd.status().await {
+            return status.success();
+        }
+    }
+    #[cfg(unix)]
+    {
+        let status = tokio::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .await;
-        if res.map(|s| s.success()).unwrap_or(false) {
+        if status.map(|s| s.success()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Kill a spawned tool with its whole process tree. On Windows a plain
+/// Child::kill leaves ffmpeg orphans behind once a merge has started, so the
+/// tree is torn down via taskkill and Child::kill is only the fallback.
+/// Never errors — callers treat cancel as fire-and-forget.
+pub async fn kill_child(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        if kill_pid(pid).await {
             return;
         }
     }
@@ -226,9 +261,10 @@ pub async fn run_tool_capture(
         .map_err(|e| format!("wait {tool}: {e}"))
 }
 
-/// Run `<tool> --version`, returning trimmed first line on success.
+/// Run `<tool> --version` (or `-version` for ffmpeg), returning trimmed first line on success.
 pub async fn tool_version(app: &AppHandle, tool: &str) -> Option<String> {
-    let out = run_tool_capture(app, tool, &["--version".to_string()]).await.ok()?;
+    let flag = if tool == TOOL_FFMPEG { "-version" } else { "--version" };
+    let out = run_tool_capture(app, tool, &[flag.to_string()]).await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -286,17 +322,16 @@ pub fn split_extra_args(raw: &str) -> Vec<String> {
 }
 
 /// Quick PATH probe used for status reporting.
-pub fn on_path(program: &str) -> bool {
+pub async fn on_path(program: &str) -> bool {
     let probe = if cfg!(target_os = "windows") {
         "where"
     } else {
         "which"
     };
-    std::process::Command::new(probe)
-        .arg(program)
+    let mut cmd = base_command(&PathBuf::from(probe));
+    cmd.arg(program)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .stderr(std::process::Stdio::null());
+    cmd.status().await.map(|s| s.success()).unwrap_or(false)
 }

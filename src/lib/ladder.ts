@@ -100,7 +100,7 @@ export function buildLadder(formats: FormatInfo[], duration?: number | null): La
       label: maxH ? `Best · up to ${maxH}p` : "Best",
       height: null,
       fps: null,
-      hdr: video.some(isHdr),
+      hdr: video[0] ? isHdr(video[0]) : false,
       size: null,
       approx: false,
       vcodec: null,
@@ -128,22 +128,18 @@ export function buildLadder(formats: FormatInfo[], duration?: number | null): La
       })[0] ?? null;
     if (!cand) continue;
 
-    const fps = group.reduce<number | null>((acc, f) => {
-      const v = f.fps;
-      if (typeof v === "number" && Number.isFinite(v)) return Math.max(acc ?? 0, v);
-      return acc;
-    }, null);
+    const fps = typeof cand.fps === "number" && Number.isFinite(cand.fps) ? cand.fps : null;
     const showFps = fps != null && fps >= 48 ? Math.round(fps) : null;
 
     // Displayed size = candidate video + best audio (what the merge costs).
-    // Exact only if both sides are exact.
+    // Exact only if both sides are known and exact.
     let size: number | null = null;
     let approx = false;
     if (cand.isVideo && cand.isAudio) {
       size = cand.filesize ?? null;
-      approx = (cand.filesize ?? null) != null && cand.filesizeApprox;
-    } else if (cand.filesize != null || bestAudio?.filesize != null) {
-      size = (cand.filesize ?? 0) + (bestAudio?.filesize ?? 0);
+      approx = size != null && cand.filesizeApprox;
+    } else if (cand.filesize != null && (!bestAudio || bestAudio.filesize != null)) {
+      size = cand.filesize + (bestAudio?.filesize ?? 0);
       approx = !!cand.filesizeApprox || !!bestAudio?.filesizeApprox;
     }
 
@@ -152,7 +148,7 @@ export function buildLadder(formats: FormatInfo[], duration?: number | null): La
       label: showFps ? `${h}p${showFps}` : `${h}p`,
       height: h,
       fps,
-      hdr: group.some(isHdr),
+      hdr: isHdr(cand),
       size,
       approx,
       vcodec: cand.vcodec ?? null,
@@ -175,23 +171,25 @@ export function buildLadder(formats: FormatInfo[], duration?: number | null): La
       detail: `${(bestAudio.acodec || bestAudio.ext || "").split(".")[0]}${abr ? ` · ${Math.round(abr)}k` : ""} · no conversion`,
     });
   }
-  if (duration != null && duration > 0) {
-    // MP3 extract path (-x, VBR ~245k): honest estimate, always approx.
-    audioRows.push({
-      key: "audio:mp3",
-      label: "MP3",
-      size: Math.round(duration * 245 * 125),
-      approx: true,
-      detail: "converted · VBR ~245k",
-    });
-  } else if (bestAudio) {
-    audioRows.push({
-      key: "audio:mp3",
-      label: "MP3",
-      size: null,
-      approx: false,
-      detail: "converted from best audio",
-    });
+  if (bestAudio || video.length > 0) {
+    if (duration != null && duration > 0) {
+      // MP3 extract path (-x, VBR ~245k): honest estimate, always approx.
+      audioRows.push({
+        key: "audio:mp3",
+        label: "MP3",
+        size: Math.round(duration * 245 * 125),
+        approx: true,
+        detail: "converted · VBR ~245k",
+      });
+    } else {
+      audioRows.push({
+        key: "audio:mp3",
+        label: "MP3",
+        size: null,
+        approx: false,
+        detail: "converted from best audio",
+      });
+    }
   }
 
   return {

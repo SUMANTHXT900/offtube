@@ -14,17 +14,21 @@
 //!   and the extra-args passthrough (config-driven so future yt-dlp flags
 //!   never need a rebuild).
 
-use crate::settings::{load_settings, save_settings};
+use crate::settings::{load_settings, update_settings};
 use crate::sidecar::{self, TOOL_YTDLP};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Mutex;
 
 const STABLE_REPO: &str = "yt-dlp/yt-dlp";
 const NIGHTLY_REPO: &str = "yt-dlp/yt-dlp-nightly-builds";
 const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
+
+static UPDATE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn repo(prefer_nightly: bool) -> &'static str {
     if prefer_nightly {
@@ -39,6 +43,8 @@ fn platform_asset_name() -> &'static str {
         "yt-dlp.exe"
     } else if cfg!(target_os = "macos") {
         "yt-dlp_macos"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "yt-dlp_linux_aarch64"
     } else {
         "yt-dlp_linux"
     }
@@ -99,13 +105,52 @@ struct GithubRelease {
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Offtube/0.1 (engine-updater)")
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
+fn download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("Offtube/0.1 (engine-updater)")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(180))
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
 
 fn norm_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('v').trim().to_string()
+}
+
+fn parse_version_parts(tag: &str) -> Option<Vec<u64>> {
+    let norm = norm_tag(tag);
+    if norm.is_empty() {
+        return None;
+    }
+    let parts: Vec<u64> = norm
+        .split(['.', '-', '_'])
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    let cur_norm = norm_tag(current);
+    let lat_norm = norm_tag(latest);
+    if cur_norm == lat_norm {
+        return false;
+    }
+    match (parse_version_parts(&cur_norm), parse_version_parts(&lat_norm)) {
+        (Some(c), Some(l)) => l > c,
+        _ => lat_norm > cur_norm,
+    }
 }
 
 pub async fn engine_status(app: &AppHandle) -> EngineStatus {
@@ -115,17 +160,16 @@ pub async fn engine_status(app: &AppHandle) -> EngineStatus {
     let ffmpeg_resolved = sidecar::resolve_tool(app, sidecar::TOOL_FFMPEG);
     let ffmpeg_ok = sidecar::tool_version(app, sidecar::TOOL_FFMPEG)
         .await
-        .is_some()
-        || sidecar::on_path("ffmpeg");
+        .is_some();
     let deno_ok = sidecar::tool_version(app, sidecar::TOOL_DENO)
         .await
         .is_some()
-        || sidecar::on_path("deno");
+        || sidecar::on_path("deno").await;
     EngineStatus {
         installed_version: installed,
         source: resolved.source.to_string(),
         engine_path: resolved.path.to_string_lossy().to_string(),
-        ffmpeg_ok: ffmpeg_ok || ffmpeg_resolved.source != "system",
+        ffmpeg_ok,
         ffmpeg_path: if ffmpeg_resolved.source == "system" {
             None
         } else {
@@ -163,10 +207,10 @@ fn asset_url(release: &GithubRelease, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("asset {name} missing in {}", release.tag_name))
 }
 
-pub async fn check_for_update(
+async fn check_for_update_inner(
     app: &AppHandle,
     prefer_nightly: bool,
-) -> Result<UpdateCheck, String> {
+) -> Result<(UpdateCheck, GithubRelease), String> {
     let current = sidecar::tool_version(app, TOOL_YTDLP).await;
     let release = fetch_latest_release(prefer_nightly).await?;
     let latest = norm_tag(&release.tag_name);
@@ -175,15 +219,26 @@ pub async fn check_for_update(
     asset_url(&release, &asset_name)?;
     let update_available = match &current {
         None => true, // no working engine at all — download required
-        Some(cur) => norm_tag(cur) != latest && latest > norm_tag(cur),
+        Some(cur) => is_newer_version(cur, &latest),
     };
-    Ok(UpdateCheck {
-        current,
-        latest,
-        update_available,
-        asset_name,
-        repo: repo(prefer_nightly).to_string(),
-    })
+    Ok((
+        UpdateCheck {
+            current,
+            latest,
+            update_available,
+            asset_name,
+            repo: repo(prefer_nightly).to_string(),
+        },
+        release,
+    ))
+}
+
+pub async fn check_for_update(
+    app: &AppHandle,
+    prefer_nightly: bool,
+) -> Result<UpdateCheck, String> {
+    let (check, _) = check_for_update_inner(app, prefer_nightly).await?;
+    Ok(check)
 }
 
 async fn download_to(
@@ -251,10 +306,11 @@ fn expected_hash(sums_text: &str, asset_name: &str) -> Result<String, String> {
         let hash = parts.next().unwrap_or("");
         let file = parts.next().unwrap_or("").trim_start_matches('*');
         // Sums list bare filenames; match exact or suffix (some are ./ prefixed).
-        if file == asset_name || file.ends_with(&format!("/{asset_name}")) {
-            if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Ok(hash.to_lowercase());
-            }
+        if (file == asset_name || file.ends_with(&format!("/{asset_name}")))
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Ok(hash.to_lowercase());
         }
     }
     Err(format!("checksum for {asset_name} not in SHA2-256SUMS"))
@@ -265,7 +321,10 @@ pub async fn update_engine(
     app: &AppHandle,
     prefer_nightly: bool,
 ) -> Result<UpdateResult, String> {
-    let check = check_for_update(app, prefer_nightly).await?;
+    let lock = UPDATE_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().await;
+
+    let (check, release) = check_for_update_inner(app, prefer_nightly).await?;
     if !check.update_available {
         let cur = check.current.clone().unwrap_or_else(|| "unknown".to_string());
         return Ok(UpdateResult {
@@ -276,7 +335,6 @@ pub async fn update_engine(
         });
     }
 
-    let release = fetch_latest_release(prefer_nightly).await?;
     let bin_url = asset_url(&release, &check.asset_name)?;
     let sums_url = asset_url(&release, "SHA2-256SUMS")?;
 
@@ -288,7 +346,7 @@ pub async fn update_engine(
     let _ = std::fs::remove_file(&tmp_bin);
     let _ = std::fs::remove_file(&tmp_sums);
 
-    let client = http_client()?;
+    let client = download_client()?;
     let _ = app.emit(
         "engine-progress",
         EngineProgress {
@@ -297,14 +355,41 @@ pub async fn update_engine(
             detail: format!("downloading {} {}", check.repo, check.latest),
         },
     );
-    download_to(&client, &bin_url, &tmp_bin, app, "download").await?;
-    download_to(&client, &sums_url, &tmp_sums, app, "checksums").await?;
+    if let Err(e) = download_to(&client, &bin_url, &tmp_bin, app, "download").await {
+        let _ = std::fs::remove_file(&tmp_bin);
+        return Err(e);
+    }
+    if let Err(e) = download_to(&client, &sums_url, &tmp_sums, app, "checksums").await {
+        let _ = std::fs::remove_file(&tmp_bin);
+        let _ = std::fs::remove_file(&tmp_sums);
+        return Err(e);
+    }
 
     // Mandatory checksum verification.
-    let sums_text =
-        std::fs::read_to_string(&tmp_sums).map_err(|e| format!("read sums: {e}"))?;
-    let expected = expected_hash(&sums_text, &check.asset_name)?;
-    let actual = sha256_file(&tmp_bin)?;
+    let sums_text = match std::fs::read_to_string(&tmp_sums) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_bin);
+            let _ = std::fs::remove_file(&tmp_sums);
+            return Err(format!("read sums: {e}"));
+        }
+    };
+    let expected = match expected_hash(&sums_text, &check.asset_name) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_bin);
+            let _ = std::fs::remove_file(&tmp_sums);
+            return Err(e);
+        }
+    };
+    let actual = match sha256_file(&tmp_bin) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_bin);
+            let _ = std::fs::remove_file(&tmp_sums);
+            return Err(e);
+        }
+    };
     if expected != actual {
         let _ = std::fs::remove_file(&tmp_bin);
         let _ = std::fs::remove_file(&tmp_sums);
@@ -324,6 +409,8 @@ pub async fn update_engine(
         if backup.exists() {
             let _ = std::fs::rename(&backup, &live);
         }
+        let _ = std::fs::remove_file(&tmp_bin);
+        let _ = std::fs::remove_file(&tmp_sums);
         return Err(format!("activate new engine: {e}"));
     }
     let _ = std::fs::remove_file(&tmp_sums);
@@ -339,8 +426,8 @@ pub async fn update_engine(
 
     // Confirm the swapped binary actually runs.
     let confirmed = sidecar::tool_version(app, TOOL_YTDLP).await.ok_or_else(|| {
+        let _ = std::fs::remove_file(&live);
         if backup.exists() {
-            let _ = std::fs::remove_file(&live);
             let _ = std::fs::rename(&backup, &live);
         }
         "new engine failed --version — rolled back".to_string()
@@ -364,9 +451,10 @@ pub async fn update_engine(
 }
 
 fn stamp_check(app: &AppHandle) {
-    let mut settings = load_settings(app);
-    settings.last_engine_check = Some(chrono::Utc::now().timestamp());
-    let _ = save_settings(app, &settings);
+    let now = chrono::Utc::now().timestamp();
+    let _ = update_settings(app, |s| {
+        s.last_engine_check = Some(now);
+    });
 }
 
 /// Launch-time entry: max once/24h, silent, offline-tolerant.
@@ -375,7 +463,7 @@ pub async fn auto_check_and_update(app: AppHandle) {
     let settings = load_settings(&app);
     let now = chrono::Utc::now().timestamp();
     if let Some(last) = settings.last_engine_check {
-        if now - last < CHECK_INTERVAL_SECS {
+        if now >= last && now - last < CHECK_INTERVAL_SECS {
             return; // checked recently — stay quiet
         }
     }
@@ -385,24 +473,14 @@ pub async fn auto_check_and_update(app: AppHandle) {
     let prefer = settings.prefer_nightly;
     let status_before = engine_status(&app).await;
     match check_for_update(&app, prefer).await {
-        Ok(check) if check.update_available => {
-            match update_engine(&app, prefer).await {
-                Ok(_) => {
-                    let _ = app.emit("engine-status", engine_status(&app).await);
-                }
-                Err(e) => {
-                    // Failed update → serve existing sidecar with quiet status.
-                    let _ = app.emit(
-                        "engine-status",
-                        serde_json::json!({
-                            "ok": false,
-                            "error": e,
-                            "engine": status_before,
-                        }),
-                    );
-                }
+        Ok(check) if check.update_available => match update_engine(&app, prefer).await {
+            Ok(_) => {
+                let _ = app.emit("engine-status", engine_status(&app).await);
             }
-        }
+            Err(_) => {
+                let _ = app.emit("engine-status", status_before);
+            }
+        },
         Ok(_) => {
             let _ = app.emit("engine-status", engine_status(&app).await);
         }
