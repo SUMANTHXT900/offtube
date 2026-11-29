@@ -50,6 +50,12 @@ pub struct Settings {
     pub last_speed_mbps: Option<f64>,
     #[serde(default)]
     pub last_speed_check: Option<i64>,
+    /// UI theme mode: "auto" | "light" | "dark". None = "auto".
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Auto theme rule: "smart" | "system" | "time". None = "smart".
+    #[serde(default)]
+    pub theme_auto_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -70,6 +76,10 @@ pub struct SettingsPatch {
     pub last_speed_mbps: Option<Option<f64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_speed_check: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub theme: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub theme_auto_rule: Option<Option<String>>,
 }
 
 pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -201,15 +211,25 @@ mod tests {
         let p_absent: SettingsPatch = serde_json::from_str("{}").unwrap();
         assert_eq!(p_absent.concurrent_fragments, None);
         assert_eq!(p_absent.download_dir, None);
+        assert_eq!(p_absent.theme, None);
+        assert_eq!(p_absent.theme_auto_rule, None);
 
-        let p_null: SettingsPatch =
-            serde_json::from_str(r#"{"concurrent_fragments": null, "download_dir": null}"#).unwrap();
+        let p_null: SettingsPatch = serde_json::from_str(
+            r#"{"concurrent_fragments": null, "download_dir": null, "theme": null, "theme_auto_rule": null}"#,
+        )
+        .unwrap();
         assert_eq!(p_null.concurrent_fragments, Some(None));
         assert_eq!(p_null.download_dir, Some(None));
+        assert_eq!(p_null.theme, Some(None));
+        assert_eq!(p_null.theme_auto_rule, Some(None));
 
-        let p_val: SettingsPatch =
-            serde_json::from_str(r#"{"concurrent_fragments": 8, "download_dir": "D:/Vids"}"#).unwrap();
+        let p_val: SettingsPatch = serde_json::from_str(
+            r#"{"concurrent_fragments": 8, "download_dir": "D:/Vids", "theme": "auto", "theme_auto_rule": "smart"}"#,
+        )
+        .unwrap();
         assert_eq!(p_val.concurrent_fragments, Some(Some(8)));
         assert_eq!(p_val.download_dir, Some(Some("D:/Vids".to_string())));
+        assert_eq!(p_val.theme, Some(Some("auto".to_string())));
+        assert_eq!(p_val.theme_auto_rule, Some(Some("smart".to_string())));
     }
 }

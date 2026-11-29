@@ -95,6 +95,26 @@ jobs:
       - name: Typecheck frontend
         run: npm run check
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw "package.json" | ConvertFrom-Json
+          $ver = $pkg.version
+          $notes = "Offtube v$ver — see assets to download and install. Existing installations can update automatically from Preferences."
+          if (Test-Path "CHANGELOG.md") {
+            $raw = Get-Content -Raw "CHANGELOG.md"
+            $pattern = "(?ms)^## v$([regex]::Escape($ver))\s*\r?\n(.*?)(?=^## v|\z)"
+            $m = [regex]::Match($raw, $pattern)
+            if ($m.Success -and -not [string]::IsNullOrWhiteSpace($m.Groups[1].Value)) {
+              $notes = $m.Groups[1].Value.Trim()
+            }
+          }
+          $eof = "EOF_$([guid]::NewGuid().ToString('N'))"
+          "body<<$eof" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $eof | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -103,6 +123,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Offtube v__VERSION__'
-          releaseBody: 'See the assets to download and install this version. Existing installations can update automatically from Settings.'
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false

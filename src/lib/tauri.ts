@@ -77,6 +77,8 @@ export interface Settings {
   last_engine_check?: number | null;
   concurrent_fragments?: number | null;
   autofetch?: boolean | null;
+  theme?: "auto" | "light" | "dark" | null;
+  theme_auto_rule?: "smart" | "system" | "time" | null;
 }
 
 export interface SettingsPatch {
@@ -86,6 +88,8 @@ export interface SettingsPatch {
   last_engine_check?: number | null;
   concurrent_fragments?: number | null;
   autofetch?: boolean | null;
+  theme?: "auto" | "light" | "dark" | null;
+  theme_auto_rule?: "smart" | "system" | "time" | null;
 }
 
 export interface EngineProgress {

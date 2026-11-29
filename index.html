@@ -1,10 +1,43 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>Offtube</title>
+    <script>
+      (function () {
+        var mode = "auto";
+        var rule = "smart";
+        try {
+          var m = localStorage.getItem("offtube-theme-mode");
+          var r = localStorage.getItem("offtube-theme-auto-rule");
+          if (m === "auto" || m === "light" || m === "dark") mode = m;
+          if (r === "smart" || r === "system" || r === "time") rule = r;
+        } catch (e) {}
+        var resolved = "light";
+        if (mode === "dark") {
+          resolved = "dark";
+        } else if (mode === "light") {
+          resolved = "light";
+        } else {
+          var osDark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var h = new Date().getHours();
+          var night = h >= 19 || h < 7;
+          if (rule === "system") resolved = osDark ? "dark" : "light";
+          else if (rule === "time") resolved = night ? "dark" : "light";
+          else resolved = osDark || night ? "dark" : "light";
+        }
+        var root = document.documentElement;
+        root.classList.toggle("dark", resolved === "dark");
+        root.dataset.theme = resolved;
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.setAttribute("content", resolved);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

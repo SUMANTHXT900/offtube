@@ -57,6 +57,18 @@ fn save_settings(
         if let Some(v) = patch.last_speed_check {
             current.last_speed_check = v;
         }
+        if let Some(v) = patch.theme {
+            current.theme = v.and_then(|s| {
+                let norm = s.trim().to_ascii_lowercase();
+                matches!(norm.as_str(), "auto" | "light" | "dark").then_some(norm)
+            });
+        }
+        if let Some(v) = patch.theme_auto_rule {
+            current.theme_auto_rule = v.and_then(|s| {
+                let norm = s.trim().to_ascii_lowercase();
+                matches!(norm.as_str(), "smart" | "system" | "time").then_some(norm)
+            });
+        }
     })?;
     if frag_changed {
         net::emit_bandwidth_status(&app, &updated);

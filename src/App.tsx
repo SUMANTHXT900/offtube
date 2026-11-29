@@ -1,6 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence } from "framer-motion";
-import { Settings as SettingsIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Queue } from "./components/Queue";
 import { EngineDot, SettingsPanel } from "./components/Settings";
@@ -17,25 +16,63 @@ import type {
 import { useAppUpdate } from "./stores/useAppUpdate";
 import { useQueue } from "./stores/useQueue";
 import { useSettings } from "./stores/useSettings";
+import { type ThemeMode, useTheme } from "./stores/useTheme";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+const APPEARANCE_OPTIONS: ReadonlyArray<{
+  mode: ThemeMode;
+  label: string;
+}> = [
+  { mode: "auto", label: "AUTO" },
+  { mode: "light", label: "LIGHT" },
+  { mode: "dark", label: "DARK" },
+];
 
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const loadSettings = useSettings((s) => s.load);
   const loaded = useSettings((s) => s.loaded);
   const downloadDir = useSettings((s) => s.downloadDir);
+  const engine = useSettings((s) => s.engine);
   const appVersion = useAppUpdate((s) => s.appVersion);
   const updateStatus = useAppUpdate((s) => s.status);
   const availableVersion = useAppUpdate((s) => s.availableVersion);
+  const themeMode = useTheme((s) => s.mode);
+  const themeReason = useTheme((s) => s.reason);
+  const setThemeMode = useTheme((s) => s.setMode);
+
+  const inTauri = isTauriRuntime();
   const showUpdatePill =
     updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready";
 
   useEffect(() => {
-    loadSettings();
-    void useAppUpdate.getState().init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return useTheme.getState().initTheme();
   }, []);
 
   useEffect(() => {
+    if (!inTauri) return;
+    void loadSettings();
+    void useAppUpdate.getState().init();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inTauri]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "," || e.code === "Comma")) {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!inTauri) return;
+
     const qs = useQueue.getState();
     const unlisteners: Array<() => void> = [];
     let alive = true;
@@ -79,62 +116,153 @@ export default function App() {
       unlisteners.forEach((u) => u());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [inTauri]);
+
+  const engineStatusLabel = engine?.installedVersion
+    ? `yt-dlp ${engine.installedVersion}`
+    : !inTauri
+      ? "Preview mode"
+      : loaded
+        ? "Engine missing"
+        : "Checking engine…";
+
+  const updateButtonLabel =
+    updateStatus === "downloading"
+      ? "[ DOWNLOADING ]"
+      : updateStatus === "ready"
+        ? "[ RESTART ]"
+        : `[ UPDATE // v${availableVersion} ]`;
 
   return (
-    <div className="flex min-h-full flex-col bg-zinc-950 text-zinc-100">
-      {/* header */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
-        <div className="mx-auto flex h-12 max-w-5xl items-center justify-between px-4">
-          <div className="flex items-center gap-2.5">
-            <img src="/icon.png" alt="Offtube" className="h-5 w-5 rounded-[5px]" />
-            <span className="font-mono text-[13px] font-bold tracking-[0.18em]">OFFTUBE</span>
-            <span className="rounded border border-zinc-800 px-1 py-px font-mono text-[10px] text-zinc-600">
-              v{appVersion}
-            </span>
-            <EngineDot />
-          </div>
-          <div className="flex items-center gap-2">
-            {showUpdatePill && (
-              <button
-                onClick={() => setSettingsOpen(true)}
-                className="flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/20"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                {updateStatus === "downloading"
-                  ? "Downloading…"
-                  : updateStatus === "ready"
-                    ? "Restart to update"
-                    : `Update v${availableVersion}`}
-              </button>
-            )}
-            <button
-              onClick={() => setSettingsOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
-                settingsOpen
-                  ? "border-zinc-600 bg-zinc-800 text-zinc-100"
-                  : "border-zinc-800 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-              }`}
+    <div className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Physical paper/CRT texture overlays */}
+      <div aria-hidden="true" className="brutal-grain pointer-events-none fixed inset-0 z-50" />
+      <div aria-hidden="true" className="brutal-scanlines pointer-events-none fixed inset-0 z-50" />
+
+      {/* Rigid Blueprint Header */}
+      <header className="sticky top-0 z-30 rounded-none border-b border-[var(--border-grid)] bg-[var(--bg-panel)]">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-stretch justify-between divide-x divide-[var(--border-hairline)] sm:flex-nowrap sm:border-x sm:border-[var(--border-hairline)]">
+          {/* Left cell: crosshair + macro wordmark + revision samp + engine telemetry */}
+          <div className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 sm:px-5">
+            <span
+              aria-hidden="true"
+              className="brutal-micro select-none font-bold text-[var(--accent)]"
             >
-              <SettingsIcon size={14} /> settings
-            </button>
+              +
+            </span>
+            <h1 className="brutal-macro shrink-0 text-[20px] text-[var(--text-primary)]">
+              OFFTUBE®
+            </h1>
+            <samp className="brutal-micro tabular shrink-0 rounded-none border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+              REV v{appVersion}
+            </samp>
+            <span className="hidden md:inline-flex items-center">
+              <EngineDot />
+            </span>
+          </div>
+
+          {/* Right cell: update action + mechanical theme rocker + preferences trigger */}
+          <div className="flex shrink-0 items-stretch divide-x divide-[var(--border-hairline)]">
+            {showUpdatePill && (
+              <div className="flex items-center px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  title={
+                    updateStatus === "ready"
+                      ? "Restart to apply update"
+                      : `Update available: v${availableVersion}`
+                  }
+                  className="brutal-micro tabular flex cursor-pointer items-center gap-1.5 rounded-none border border-[var(--accent)] bg-[var(--accent)] px-2.5 py-1.5 font-semibold text-[var(--accent-ink)] transition-colors hover:border-[var(--accent-hover)] hover:bg-[var(--accent-hover)]"
+                >
+                  {updateStatus === "downloading" && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-1.5 w-1.5 animate-pulse bg-[var(--accent-ink)]"
+                    />
+                  )}
+                  <span>{updateButtonLabel}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center px-3 py-2">
+              <div
+                role="group"
+                aria-label="Appearance mode"
+                title={themeReason}
+                className="inline-flex items-stretch divide-x divide-[var(--border-hairline)] rounded-none border border-[var(--border-grid)] bg-[var(--bg-surface)]"
+              >
+                {APPEARANCE_OPTIONS.map(({ mode, label }) => {
+                  const active = themeMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setThemeMode(mode)}
+                      aria-pressed={active}
+                      title={active ? themeReason : `Theme: ${label}`}
+                      className={`brutal-micro flex cursor-pointer items-center gap-1.5 rounded-none px-2.5 py-1 font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+                          : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-1.5 w-1.5 bg-[var(--accent)]"
+                        />
+                      )}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen((v) => !v)}
+                aria-expanded={settingsOpen}
+                title="Preferences (Ctrl+, / Cmd+,)"
+                className={`brutal-micro cursor-pointer rounded-none border px-2.5 py-1 font-semibold transition-colors ${
+                  settingsOpen
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                    : "border-[var(--border-grid)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                [ PREFS ⌘, ]
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
-      {/* main */}
-      <main className="mx-auto w-full max-w-5xl flex-1 space-y-4 px-4 py-4">
+      {/* Main Workspace */}
+      <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-4 py-6 sm:px-6">
         <UrlBar />
         <Queue />
       </main>
 
-      {/* footer status */}
-      <footer className="border-t border-zinc-800/80">
-        <div className="mx-auto flex h-8 max-w-5xl items-center justify-between px-4 font-mono text-[10px] text-zinc-600">
-          <span className="truncate" title={loaded ? downloadDir : ""}>
-            {loaded ? downloadDir : "loading…"}
-          </span>
-          <span className="shrink-0">offline-first · engine auto-updates silently</span>
+      {/* Telemetry Footer */}
+      <footer className="rounded-none border-t border-[var(--border-grid)] bg-[var(--bg-panel)]">
+        <div className="mx-auto flex min-h-10 max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:border-x sm:border-[var(--border-hairline)] sm:px-5">
+          <data
+            value={inTauri && loaded ? downloadDir : ""}
+            title={inTauri && loaded ? downloadDir : undefined}
+            className="brutal-micro min-w-0 truncate text-[var(--text-secondary)]"
+          >
+            {!inTauri
+              ? "PREVIEW MODE // NO DESKTOP FS"
+              : loaded
+                ? downloadDir
+                : "LOADING OUTPUT DIR…"}
+          </data>
+          <samp className="brutal-micro tabular shrink-0 text-[var(--text-secondary)]">
+            {themeReason} // {engineStatusLabel}
+          </samp>
         </div>
       </footer>
 

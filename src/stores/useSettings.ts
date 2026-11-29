@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, type BandwidthStatus, type EngineProgress, type EngineStatus, type UpdateCheck } from "../lib/tauri";
+import { useTheme } from "./useTheme";
 
 export const FRAGMENT_OPTIONS = [1, 2, 4, 8, 16] as const;
 export const DEFAULT_FRAGMENTS = 4;
@@ -69,6 +70,7 @@ export const useSettings = create<SettingsState>()((set, get) => ({
         api.engineStatus(),
         api.bandwidthStatus().catch(() => null),
       ]);
+      useTheme.getState().hydrateFromSettings(s.theme ?? null, s.theme_auto_rule ?? null);
       set((state) => ({
         downloadDir: s.download_dir ?? dir,
         preferNightly: s.prefer_nightly,

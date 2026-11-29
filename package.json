@@ -1,7 +1,7 @@
 {
   "name": "offtube",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Offtube — personal offline-first YouTube downloader (Tauri v2 + React 19)",
   "scripts": {

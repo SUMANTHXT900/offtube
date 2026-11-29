@@ -1,106 +1,91 @@
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
-  ArrowUpCircle,
   Check,
-  Cpu,
-  FlaskConical,
-  FolderDown,
-  Gauge,
   Loader2,
-  RefreshCw,
-  SearchCheck,
-  Terminal,
   X,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { timeAgo } from "../lib/format";
 import { useAppUpdate } from "../stores/useAppUpdate";
 import { FRAGMENT_OPTIONS, useSettings } from "../stores/useSettings";
+import { useTheme, type ThemeAutoRule, type ThemeMode } from "../stores/useTheme";
 
 export function EngineDot() {
   const engine = useSettings((s) => s.engine);
   const v = engine?.installedVersion;
-  const color = v ? "bg-emerald-400" : "bg-red-400";
+  const dotColor = v ? "bg-[var(--status-live)]" : "bg-[var(--status-error)]";
+
   return (
-    <span className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-400" title={engine?.enginePath ?? "engine"}>
-      <span className={`inline-block h-1.5 w-1.5 rounded-full ${color}`} />
-      {v ? `yt-dlp ${v}` : "engine missing"}
-      {engine && <span className="text-zinc-600">· {engine.source}</span>}
+    <span
+      className="inline-flex items-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--text-primary)]"
+      title={engine?.enginePath ?? "yt-dlp engine"}
+    >
+      <span className="text-[var(--text-muted)]">[</span>
+      <span className={`inline-block h-2 w-2 shrink-0 ${dotColor}`} aria-hidden="true" />
+      <span className="tabular font-semibold">
+        {v ? `YT-DLP ${v}` : "YT-DLP MISSING"}
+      </span>
+      {engine?.source && (
+        <span className="text-[var(--text-muted)]">// {engine.source}</span>
+      )}
+      <span className="text-[var(--text-muted)]">]</span>
     </span>
   );
 }
 
-function Switch({ on, onFlip, label }: { on: boolean; onFlip: () => void; label: string }) {
+function MechanicalSwitch({
+  on,
+  onFlip,
+  label,
+}: {
+  on: boolean;
+  onFlip: () => void;
+  label: string;
+}) {
   return (
     <button
+      type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
       onClick={onFlip}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 ${
-        on ? "bg-emerald-400" : "bg-zinc-700"
+      className={`shrink-0 border border-[var(--border-grid)] px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+        on
+          ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+          : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       }`}
     >
-      <motion.span
-        animate={{ x: on ? 16 : 0 }}
-        transition={{ type: "spring", stiffness: 600, damping: 32 }}
-        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full ${on ? "bg-zinc-950" : "bg-zinc-300"}`}
-      />
+      {on ? "[ ON ]" : "[ OFF ]"}
     </button>
   );
 }
 
-function Section({
-  icon,
+function StructuralModule({
+  code,
   title,
-  blurb,
+  tag,
   children,
-  index,
 }: {
-  icon: ReactNode;
+  code: string;
   title: string;
-  blurb: string;
+  tag?: string;
   children: ReactNode;
-  index: number;
 }) {
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25, delay: 0.06 + index * 0.06, ease: [0.16, 1, 0.3, 1] }}
-    >
-      <div className="mb-2 flex items-center gap-2">
-        <span className="text-zinc-500">{icon}</span>
-        <h3 className="text-[13px] font-semibold text-zinc-100">{title}</h3>
+    <section className="border border-[var(--border-grid)] bg-[var(--bg-surface)]">
+      <div className="flex items-center justify-between border-b border-[var(--border-grid)] bg-[var(--bg-panel)] px-3 py-2">
+        <h3 className="brutal-micro font-bold text-[var(--text-primary)]">
+          {code} // {title}
+        </h3>
+        {tag && (
+          <span className="brutal-micro text-[10px] text-[var(--text-muted)]">
+            {tag}
+          </span>
+        )}
       </div>
-      <p className="-mt-1 mb-2.5 text-[12px] leading-relaxed text-zinc-500">{blurb}</p>
-      {children}
-    </motion.section>
-  );
-}
-
-function StatusRow({
-  label,
-  value,
-  tone,
-  title,
-}: {
-  label: string;
-  value: string;
-  tone: "ok" | "warn" | "bad";
-  title?: string;
-}) {
-  const dot = tone === "ok" ? "bg-emerald-400" : tone === "warn" ? "bg-amber-300" : "bg-red-400";
-  const text = tone === "ok" ? "text-zinc-300" : tone === "warn" ? "text-amber-200" : "text-red-300";
-  return (
-    <div className="flex items-center justify-between py-1" title={title}>
-      <span className="font-mono text-[11px] text-zinc-500">{label}</span>
-      <span className={`flex items-center gap-1.5 font-mono text-[11px] ${text}`}>
-        <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-        {value}
-      </span>
-    </div>
+      <div className="divide-y divide-[var(--border-hairline)]">{children}</div>
+    </section>
   );
 }
 
@@ -122,17 +107,46 @@ function isSelectionFlag(token: string): boolean {
   if (token.startsWith("--") && token.includes("=")) {
     return SELECTION_EXACT.has(token.split("=", 1)[0]);
   }
-  return (token.startsWith("-f") && token.length > 2) || (token.startsWith("-I") && token.length > 2);
+  return (
+    (token.startsWith("-f") && token.length > 2) ||
+    (token.startsWith("-I") && token.length > 2)
+  );
 }
 
 function fmtMbps(mbps: number): string {
   return mbps < 10 ? mbps.toFixed(1) : mbps.toFixed(0);
 }
 
+const THEME_MODES: Array<{ value: ThemeMode; label: string }> = [
+  { value: "auto", label: "AUTO" },
+  { value: "light", label: "LIGHT" },
+  { value: "dark", label: "DARK" },
+];
+
+const AUTO_RULES: Array<{ value: ThemeAutoRule; label: string }> = [
+  { value: "smart", label: "DEVICE+TIME" },
+  { value: "system", label: "DEVICE" },
+  { value: "time", label: "0700-1900" },
+];
+
+function autoRuleDescription(rule: ThemeAutoRule): string {
+  if (rule === "smart") {
+    return "DARK WHEN OS PREFERS DARK OR LOCAL HOUR IS 19:00-07:00.";
+  }
+  if (rule === "system") {
+    return "FOLLOWS OPERATING SYSTEM LIGHT/DARK APPEARANCE.";
+  }
+  return "LIGHT FROM 07:00 TO 19:00; DARK OVERNIGHT.";
+}
+
 export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const s = useSettings();
   const appUpdate = useAppUpdate();
+  const theme = useTheme();
   const [, setTick] = useState(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const updating = !!s.busy.update;
   const checking = !!s.busy.check;
   const appChecking = appUpdate.status === "checking";
@@ -147,8 +161,8 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const effectiveFragments = s.fragments ?? s.bandwidth?.fragments ?? 4;
 
   const handleClose = () => {
-    void s.flushExtraArgs();
-    onClose();
+    void useSettings.getState().flushExtraArgs();
+    onCloseRef.current();
   };
 
   useEffect(() => {
@@ -162,8 +176,31 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
       clearInterval(timer);
       void useSettings.getState().flushExtraArgs();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const appStatusLabel =
+    appUpdate.status === "checking"
+      ? "CHECKING"
+      : appUpdate.status === "available"
+        ? `V${appUpdate.availableVersion} AVAIL`
+        : appUpdate.status === "downloading"
+          ? "DOWNLOADING"
+          : appUpdate.status === "ready"
+            ? "RESTART READY"
+            : appUpdate.status === "up-to-date"
+              ? "CURRENT"
+              : appUpdate.status === "error"
+                ? "ERROR"
+                : "IDLE";
+
+  const appStatusStyle =
+    appUpdate.status === "available" || appUpdate.status === "ready"
+      ? "border-[var(--status-live)] text-[var(--status-live)]"
+      : appUpdate.status === "error"
+        ? "border-[var(--status-error)] text-[var(--status-error)]"
+        : appUpdate.status === "downloading" || appUpdate.status === "checking"
+          ? "border-[var(--accent)] text-[var(--accent)]"
+          : "border-[var(--border-hairline)] text-[var(--text-secondary)]";
 
   return (
     <>
@@ -171,411 +208,558 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        transition={{ duration: 0.14 }}
         onClick={handleClose}
-        className="fixed inset-0 z-30 bg-black/40"
+        className="fixed inset-0 z-30 bg-black/45"
         aria-hidden="true"
       />
       <motion.aside
-        initial={{ x: 360, opacity: 0 }}
-        animate={{ x: 0, opacity: 1 }}
-        exit={{ x: 360, opacity: 0 }}
-        transition={{ type: "spring", stiffness: 380, damping: 36 }}
-        className="fixed right-0 top-0 z-40 flex h-full w-[372px] flex-col border-l border-zinc-800 bg-zinc-950"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Preferences"
+        initial={{ x: 420 }}
+        animate={{ x: 0 }}
+        exit={{ x: 420 }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-full flex-col border-l-2 border-[var(--border-grid)] bg-[var(--bg-canvas)]"
       >
-      <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
-        <div>
-          <h2 className="text-[14px] font-semibold text-zinc-100">Settings</h2>
-          <p className="font-mono text-[10px] text-zinc-600">offtube v{appUpdate.appVersion} · tauri + yt-dlp</p>
-        </div>
-        <button onClick={handleClose} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200">
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="flex-1 space-y-6 overflow-auto px-5 py-5">
-        {/* ------------------------------------------------ downloads */}
-        <Section
-          index={0}
-          icon={<FolderDown size={15} />}
-          title="Downloads"
-          blurb="Where finished files land and how hard the engine pulls."
-        >
-          <div className="flex items-center gap-2">
-            <p
-              className="min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-2 font-mono text-[11px] text-zinc-300"
-              title={s.downloadDir}
-            >
-              {s.downloadDir || "…"}
+        {/* Header */}
+        <header className="flex items-center justify-between border-b-2 border-[var(--border-grid)] bg-[var(--bg-panel)] px-4 py-3.5">
+          <div>
+            <h2 className="brutal-macro text-[20px] text-[var(--text-primary)]">
+              PREFERENCES
+            </h2>
+            <p className="brutal-micro tabular mt-1 text-[var(--text-muted)]">
+              REV v{appUpdate.appVersion} // TAURI+YTDLP
             </p>
-            <button
-              onClick={() => s.pickDir()}
-              disabled={!!s.busy.pick}
-              className="h-8 shrink-0 rounded-lg border border-zinc-700 px-3 text-[12px] text-zinc-300 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50"
-            >
-              Change
-            </button>
           </div>
-
-          <div className="mt-3 flex items-center justify-between">
-            <span className="text-[12px] text-zinc-400">Parallel fragments</span>
-            <div className="flex gap-1 rounded-lg bg-zinc-900/80 p-1">
-              <button
-                onClick={() => s.setFragments(null)}
-                title="Measure the line automatically and pick parallel connections"
-                className={`rounded-md px-2 py-1 font-mono text-[11px] transition ${
-                  s.fragments == null
-                    ? "bg-zinc-700 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                Auto
-              </button>
-              {FRAGMENT_OPTIONS.map((n) => (
-                <button
-                  key={n}
-                  onClick={() => s.setFragments(n)}
-                  className={`min-w-7 rounded-md px-1.5 py-1 font-mono text-[11px] tabular transition ${
-                    s.fragments === n
-                      ? "bg-zinc-700 text-zinc-100"
-                      : "text-zinc-500 hover:text-zinc-300"
-                  }`}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-          </div>
-          <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-zinc-600">
-            {s.fragments == null ? (
-              s.bandwidth?.mbps != null ? (
-                <>
-                  Auto-adjusted to {effectiveFragments} parallel connections · line measures{" "}
-                  {fmtMbps(s.bandwidth.mbps)} Mbps
-                  {s.bandwidth.lastChecked ? ` · checked ${timeAgo(s.bandwidth.lastChecked)}` : ""} ·
-                  re-checked on every download.
-                </>
-              ) : (
-                <>Auto · measuring the line in the background, {effectiveFragments} connections until then.</>
-              )
-            ) : (
-              <>
-                {s.fragments} DASH/HLS parts fetched at once — higher uses more bandwidth.
-                {s.bandwidth?.mbps != null && (
-                  <>
-                    {" "}
-                    (line measured {fmtMbps(s.bandwidth.mbps)} Mbps
-                    {s.bandwidth.lastChecked ? ` · ${timeAgo(s.bandwidth.lastChecked)}` : ""})
-                  </>
-                )}
-              </>
-            )}
-          </p>
           <button
-            onClick={() => s.reprobe()}
-            disabled={!!s.busy.speed}
-            className="mt-2 flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-200 active:scale-[0.98] disabled:opacity-50"
+            type="button"
+            onClick={handleClose}
+            aria-label="Close preferences"
+            className="inline-flex items-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-primary)] transition-colors hover:bg-[var(--border-grid)] hover:text-[var(--bg-canvas)]"
           >
-            {s.busy.speed ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Gauge size={12} />
-            )}
-            {s.busy.speed ? "Measuring…" : "Check speed now"}
+            <span>[ ESC /</span>
+            <X size={12} strokeWidth={2.5} aria-hidden="true" />
+            <span>]</span>
           </button>
+        </header>
 
-          <div className="mt-3 flex items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
-            <div>
-              <p className="text-[12px] text-zinc-300">Fetch on paste</p>
-              <p className="font-mono text-[10px] leading-snug text-zinc-600">
-                start resolving as soon as a link is pasted
-              </p>
-            </div>
-            <Switch on={s.autofetch} onFlip={() => s.setAutofetch(!s.autofetch)} label="Fetch on paste" />
-          </div>
-        </Section>
+        {/* Scrollable structural modules */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {/* 01 // APPEARANCE */}
+          <StructuralModule code="01" title="APPEARANCE" tag={theme.resolved.toUpperCase()}>
+            <div className="p-3">
+              <div
+                role="radiogroup"
+                aria-label="Appearance mode"
+                className="grid grid-cols-3 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
+              >
+                {THEME_MODES.map((opt) => {
+                  const active = theme.mode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => theme.setMode(opt.value)}
+                      className={`px-2 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.06em] transition-colors ${
+                        active
+                          ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+                          : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-        {/* ------------------------------------------------ engine */}
-        <Section
-          index={1}
-          icon={<Cpu size={15} />}
-          title="Engine"
-          blurb="yt-dlp does the fetching; Offtube keeps it fresh and healthy."
-        >
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
-            <div className="flex items-baseline justify-between">
-              <span className="font-mono text-[16px] font-semibold tabular text-zinc-100">
-                {s.engine?.installedVersion ?? "not found"}
-              </span>
-              <span className="rounded border border-zinc-700/80 px-1.5 py-px font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                {s.engine?.source ?? "—"}
-              </span>
-            </div>
-
-            <div className="mt-2 divide-y divide-zinc-800/60">
-              <StatusRow
-                label="ffmpeg"
-                value={s.engine?.ffmpegOk ? "ok" : "missing"}
-                tone={s.engine?.ffmpegOk ? "ok" : "bad"}
-                title={s.engine?.ffmpegPath ?? "needed to merge video + audio"}
-              />
-              <StatusRow
-                label="deno"
-                value={s.engine?.denoOk ? "ok" : "missing"}
-                tone={s.engine?.denoOk ? "ok" : "warn"}
-                title="JS runtime for YouTube signature challenges — some videos need it"
-              />
-              <div className="flex items-center justify-between py-1">
-                <span className="font-mono text-[11px] text-zinc-500">last check</span>
-                <span className="font-mono text-[11px] text-zinc-400">
-                  {timeAgo(s.engine?.lastChecked)}
-                </span>
+              <div className="mt-2.5 flex items-center gap-2">
+                <span
+                  className={`inline-block h-2 w-2 shrink-0 ${
+                    theme.resolved === "dark" ? "bg-[var(--accent)]" : "bg-[var(--text-primary)]"
+                  }`}
+                  aria-hidden="true"
+                />
+                <data
+                  value={theme.resolved}
+                  className="brutal-micro text-[var(--text-secondary)]"
+                >
+                  ACTIVE // {theme.reason.toUpperCase()}
+                </data>
               </div>
             </div>
 
-            {s.updateCheck?.updateAvailable && (
-              <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-emerald-400/10 px-2.5 py-2 font-mono text-[11px] text-emerald-200">
-                <Check size={13} />
-                {s.updateCheck.latest} available
-                {s.updateCheck.current ? ` (have ${s.updateCheck.current})` : ""}
-              </p>
-            )}
-
-            {updating && prog && (
-              <div className="mt-3">
-                <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400">
-                  <span className="capitalize">{prog.stage}…</span>
-                  <span className="tabular">{prog.percent != null ? `${prog.percent.toFixed(0)}%` : ""}</span>
+            {theme.mode === "auto" && (
+              <div className="p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="brutal-micro font-semibold text-[var(--text-primary)]">
+                    AUTO RULE
+                  </span>
                 </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
-                    style={{ width: `${Math.min(100, Math.max(2, prog.percent ?? 2))}%` }}
-                  />
+                <div
+                  role="radiogroup"
+                  aria-label="Auto theme rule"
+                  className="grid grid-cols-3 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
+                >
+                  {AUTO_RULES.map((rule) => {
+                    const active = theme.autoRule === rule.value;
+                    return (
+                      <button
+                        key={rule.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => theme.setAutoRule(rule.value)}
+                        className={`px-1.5 py-1.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.04em] transition-colors ${
+                          active
+                            ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+                            : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {rule.label}
+                      </button>
+                    );
+                  })}
                 </div>
-                <p className="mt-1 truncate font-mono text-[10px] text-zinc-600" title={prog.detail}>
-                  {prog.detail}
+                <p className="mt-2 font-mono text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  {autoRuleDescription(theme.autoRule)}
                 </p>
               </div>
             )}
+          </StructuralModule>
 
-            <div className="mt-3 flex gap-2">
-              <button
-                onClick={() => s.checkUpdate()}
-                disabled={checking || updating}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-2 py-2 text-[12px] text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50"
-              >
-                {checking ? <Loader2 size={13} className="animate-spin" /> : <SearchCheck size={13} />}
-                {checking ? "Checking…" : "Check"}
-              </button>
-              <button
-                onClick={() => s.runUpdate()}
-                disabled={
-                  checking || updating || (s.updateCheck != null && !s.updateCheck.updateAvailable)
-                }
-                className="flex flex-[1.4] items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-2 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300 active:scale-[0.98] disabled:opacity-40"
-              >
-                {updating ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <RefreshCw size={13} />
-                )}
-                {updating
-                  ? "Updating…"
-                  : s.updateCheck?.updateAvailable
-                    ? `Update to ${s.updateCheck.latest}`
-                    : "Update engine"}
-              </button>
+          {/* 02 // TRANSPORT */}
+          <StructuralModule code="02" title="TRANSPORT" tag={`${effectiveFragments}X`}>
+            {/* Download directory */}
+            <div className="p-3">
+              <p className="brutal-micro mb-2 font-semibold text-[var(--text-primary)]">
+                SAVE LOCATION
+              </p>
+              <div className="flex items-stretch gap-2">
+                <samp
+                  className="min-w-0 flex-1 truncate border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-[var(--text-primary)]"
+                  title={s.downloadDir}
+                >
+                  {s.downloadDir || "—"}
+                </samp>
+                <button
+                  type="button"
+                  onClick={() => s.pickDir()}
+                  disabled={!!s.busy.pick}
+                  className="shrink-0 border border-[var(--border-grid)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-primary)] transition-colors hover:bg-[var(--border-grid)] hover:text-[var(--bg-canvas)] disabled:opacity-50"
+                >
+                  {s.busy.pick ? "[ ... ]" : "[ CHOOSE ]"}
+                </button>
+              </div>
             </div>
 
-            <div className="mt-3 flex items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
-              <div className="flex items-center gap-2">
-                <FlaskConical size={13} className="shrink-0 text-zinc-500" />
-                <div>
-                  <p className="text-[12px] text-zinc-300">Nightly builds</p>
-                  <p className="font-mono text-[10px] leading-snug text-zinc-600">
-                    fresher extractors, occasional breakage
+            {/* Parallel fragments */}
+            <div className="p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="brutal-micro font-semibold text-[var(--text-primary)]">
+                  PARALLEL FRAGMENTS
+                </span>
+                <data
+                  value={effectiveFragments}
+                  className="brutal-micro tabular font-bold text-[var(--text-primary)]"
+                >
+                  {effectiveFragments}X
+                  {s.bandwidth?.mbps != null ? ` // ${fmtMbps(s.bandwidth.mbps)} MBPS` : ""}
+                </data>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Parallel fragments"
+                className="grid grid-cols-6 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={s.fragments == null}
+                  onClick={() => s.setFragments(null)}
+                  title="Measure the line automatically and pick parallel connections"
+                  className={`py-1.5 font-mono text-[11px] font-bold uppercase transition-colors ${
+                    s.fragments == null
+                      ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+                      : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  AUTO
+                </button>
+                {FRAGMENT_OPTIONS.map((n) => {
+                  const active = s.fragments === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => s.setFragments(n)}
+                      className={`tabular py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                        active
+                          ? "bg-[var(--border-grid)] text-[var(--bg-canvas)]"
+                          : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <data
+                  value={s.bandwidth?.mbps ?? effectiveFragments}
+                  className="font-mono text-[10.5px] leading-snug text-[var(--text-muted)] tabular"
+                >
+                  {s.fragments == null
+                    ? s.bandwidth?.mbps != null
+                      ? `AUTO ${effectiveFragments}X // ${fmtMbps(s.bandwidth.mbps)} MBPS${
+                          s.bandwidth.lastChecked ? ` // ${timeAgo(s.bandwidth.lastChecked).toUpperCase()}` : ""
+                        }`
+                      : `AUTO // PROBING LINE (${effectiveFragments}X STANDBY)`
+                    : `LOCKED ${s.fragments}X${
+                        s.bandwidth?.mbps != null
+                          ? ` // LINE ${fmtMbps(s.bandwidth.mbps)} MBPS${
+                              s.bandwidth.lastChecked ? ` (${timeAgo(s.bandwidth.lastChecked).toUpperCase()})` : ""
+                            }`
+                          : ""
+                      }`}
+                </data>
+                <button
+                  type="button"
+                  onClick={() => s.reprobe()}
+                  disabled={!!s.busy.speed}
+                  className="inline-flex shrink-0 items-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-panel)] px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--text-primary)] transition-colors hover:bg-[var(--border-grid)] hover:text-[var(--bg-canvas)] disabled:opacity-50"
+                >
+                  {s.busy.speed && (
+                    <Loader2 size={11} className="animate-spin text-[var(--accent)]" />
+                  )}
+                  {s.busy.speed ? "[ PROBING... ]" : "[ PROBE SPEED ]"}
+                </button>
+              </div>
+            </div>
+
+            {/* Fetch on paste */}
+            <div className="flex items-center justify-between gap-3 p-3">
+              <div>
+                <p className="brutal-micro font-semibold text-[var(--text-primary)]">
+                  FETCH ON PASTE
+                </p>
+                <p className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  AUTO-RESOLVE CLIPBOARD URLS ON PASTE
+                </p>
+              </div>
+              <MechanicalSwitch
+                on={s.autofetch}
+                onFlip={() => s.setAutofetch(!s.autofetch)}
+                label="Fetch on paste"
+              />
+            </div>
+          </StructuralModule>
+
+          {/* 03 // SELF-UPDATE */}
+          <StructuralModule code="03" title="SELF-UPDATE" tag={`v${appUpdate.appVersion}`}>
+            <div className="p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="tabular font-mono text-[14px] font-bold text-[var(--text-primary)]">
+                  v{appUpdate.appVersion}
+                </span>
+                <span
+                  className={`border px-2 py-0.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] ${appStatusStyle}`}
+                >
+                  [ {appStatusLabel} ]
+                </span>
+              </div>
+
+              {appUpdate.releaseNotes && appHasUpdate && (
+                <pre className="mt-2.5 max-h-24 overflow-y-auto whitespace-pre-wrap border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {appUpdate.releaseNotes}
+                </pre>
+              )}
+
+              {appUpdate.status === "error" && appUpdate.error && (
+                <p className="mt-2.5 border border-[var(--status-error)] bg-[var(--accent-soft)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--status-error)]">
+                  {appUpdate.error}
+                </p>
+              )}
+
+              {appDownloading && (
+                <div className="mt-3">
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)]">
+                    <span>DOWNLOADING PACKAGE...</span>
+                    <span className="tabular font-bold text-[var(--text-primary)]">
+                      {appUpdate.percent != null ? `${appUpdate.percent}%` : ""}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                    <div
+                      className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                      style={{ width: `${Math.min(100, Math.max(2, appUpdate.percent ?? 2))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => appUpdate.checkForUpdate(false)}
+                  disabled={appChecking || appDownloading}
+                  className="flex flex-1 items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-primary)] transition-colors hover:bg-[var(--border-grid)] hover:text-[var(--bg-canvas)] disabled:opacity-50"
+                >
+                  {appChecking && (
+                    <Loader2 size={12} className="animate-spin text-[var(--accent)]" />
+                  )}
+                  {appChecking ? "[ CHECKING... ]" : "[ CHECK UPDATES ]"}
+                </button>
+
+                {appHasUpdate && (
+                  <button
+                    type="button"
+                    onClick={() => appUpdate.updateAndRestart()}
+                    disabled={appDownloading}
+                    className="flex flex-[1.2] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {appDownloading && <Loader2 size={12} className="animate-spin" />}
+                    {appDownloading ? "[ INSTALLING... ]" : "[ UPDATE & RESTART ]"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </StructuralModule>
+
+          {/* 04 // ENGINE */}
+          <StructuralModule
+            code="04"
+            title="ENGINE"
+            tag={s.engine?.source ? s.engine.source.toUpperCase() : "YT-DLP"}
+          >
+            <div className="p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="tabular font-mono text-[14px] font-bold text-[var(--text-primary)]">
+                  {s.engine?.installedVersion ?? "NOT FOUND"}
+                </span>
+                <span className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                  {s.engine?.source ? s.engine.source.toUpperCase() : "—"}
+                </span>
+              </div>
+
+              <dl className="mt-2.5 divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+                <div
+                  className="flex items-center justify-between py-1.5"
+                  title={s.engine?.ffmpegPath ?? "Needed to merge video + audio"}
+                >
+                  <dt className="brutal-micro text-[var(--text-secondary)]">FFMPEG</dt>
+                  <dd className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase">
+                    <span
+                      className={`h-1.5 w-1.5 ${
+                        s.engine?.ffmpegOk
+                          ? "bg-[var(--status-live)]"
+                          : "bg-[var(--status-error)]"
+                      }`}
+                    />
+                    <span
+                      className={
+                        s.engine?.ffmpegOk
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--status-error)]"
+                      }
+                    >
+                      {s.engine?.ffmpegOk ? "OK" : "MISSING"}
+                    </span>
+                  </dd>
+                </div>
+
+                <div
+                  className="flex items-center justify-between py-1.5"
+                  title="JS runtime for YouTube signature challenges — some videos need it"
+                >
+                  <dt className="brutal-micro text-[var(--text-secondary)]">DENO</dt>
+                  <dd className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase">
+                    <span
+                      className={`h-1.5 w-1.5 ${
+                        s.engine?.denoOk
+                          ? "bg-[var(--status-live)]"
+                          : "bg-[var(--status-warn)]"
+                      }`}
+                    />
+                    <span
+                      className={
+                        s.engine?.denoOk
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--status-warn)]"
+                      }
+                    >
+                      {s.engine?.denoOk ? "OK" : "MISSING"}
+                    </span>
+                  </dd>
+                </div>
+
+                <div className="flex items-center justify-between py-1.5">
+                  <dt className="brutal-micro text-[var(--text-secondary)]">LAST CHECK</dt>
+                  <dd className="tabular font-mono text-[11px] uppercase text-[var(--text-secondary)]">
+                    {timeAgo(s.engine?.lastChecked).toUpperCase()}
+                  </dd>
+                </div>
+              </dl>
+
+              {s.updateCheck?.updateAvailable && (
+                <p className="mt-2.5 flex items-center gap-1.5 border border-[var(--status-live)] bg-[var(--bg-panel)] px-2.5 py-2 font-mono text-[11px] font-semibold text-[var(--status-live)]">
+                  <Check size={12} className="shrink-0" />
+                  <span>
+                    {s.updateCheck.latest} AVAILABLE
+                    {s.updateCheck.current ? ` (HAVE ${s.updateCheck.current})` : ""}
+                  </span>
+                </p>
+              )}
+
+              {updating && prog && (
+                <div className="mt-3">
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)]">
+                    <span className="uppercase">{prog.stage}...</span>
+                    <span className="tabular font-bold text-[var(--text-primary)]">
+                      {prog.percent != null ? `${prog.percent.toFixed(0)}%` : ""}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                    <div
+                      className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                      style={{ width: `${Math.min(100, Math.max(2, prog.percent ?? 2))}%` }}
+                    />
+                  </div>
+                  <p
+                    className="mt-1 truncate font-mono text-[10.5px] text-[var(--text-muted)]"
+                    title={prog.detail}
+                  >
+                    {prog.detail}
                   </p>
                 </div>
+              )}
+
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => s.checkUpdate()}
+                  disabled={checking || updating}
+                  className="flex flex-1 items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-primary)] transition-colors hover:bg-[var(--border-grid)] hover:text-[var(--bg-canvas)] disabled:opacity-50"
+                >
+                  {checking && (
+                    <Loader2 size={12} className="animate-spin text-[var(--accent)]" />
+                  )}
+                  {checking ? "[ CHECKING... ]" : "[ CHECK ]"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => s.runUpdate()}
+                  disabled={
+                    checking || updating || (s.updateCheck != null && !s.updateCheck.updateAvailable)
+                  }
+                  className="flex flex-[1.3] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                >
+                  {updating && <Loader2 size={12} className="animate-spin" />}
+                  {updating
+                    ? "[ UPDATING... ]"
+                    : s.updateCheck?.updateAvailable
+                      ? `[ UPDATE ${s.updateCheck.latest} ]`
+                      : "[ UPDATE ENGINE ]"}
+                </button>
               </div>
-              <Switch
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3">
+              <div>
+                <p className="brutal-micro font-semibold text-[var(--text-primary)]">
+                  NIGHTLY BUILDS
+                </p>
+                <p className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  FRESHER EXTRACTORS // HIGHER CHURN
+                </p>
+              </div>
+              <MechanicalSwitch
                 on={s.preferNightly}
                 onFlip={() => s.setNightly(!s.preferNightly)}
                 label="Prefer nightly builds"
               />
             </div>
-          </div>
-        </Section>
+          </StructuralModule>
 
-        {/* ------------------------------------------------ advanced */}
-        <Section
-          index={2}
-          icon={<Terminal size={15} />}
-          title="Advanced"
-          blurb="Raw flags for every yt-dlp call. Future flags work without a rebuild."
-        >
-          <input
-            value={s.extraArgs}
-            onChange={(e) => s.setExtraArgs(e.target.value)}
-            placeholder="--socket-timeout 30 --retries 10"
-            spellCheck={false}
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 font-mono text-[12px] text-zinc-200 placeholder:text-zinc-700 focus:border-zinc-600 focus:outline-none"
-          />
-          {flags.length > 0 ? (
-            <div className="mt-2 flex flex-wrap gap-1">
-              {flags.map((f, i) => (
-                <span
-                  key={`${f}-${i}`}
-                  className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
-                >
-                  {f}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 font-mono text-[11px] text-zinc-700">no extra flags — yt-dlp defaults</p>
-          )}
-          {hasSelectionFlags && (
-            <p className="mt-2 flex items-start gap-1.5 font-mono text-[11px] leading-relaxed text-amber-200/90">
-              <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-              Selection flags (-f, --match-filter) shape downloads; the format list always
-              fetches unfiltered.
-            </p>
-          )}
-        </Section>
-
-        {/* ------------------------------------------------ app updates */}
-        <Section
-          index={3}
-          icon={<ArrowUpCircle size={15} />}
-          title="Offtube Updates"
-          blurb="App self-updates via GitHub Releases."
-        >
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
-            <div className="flex items-baseline justify-between">
-              <span className="font-mono text-[16px] font-semibold tabular text-zinc-100">
-                v{appUpdate.appVersion}
-              </span>
-              <span
-                className={`rounded border px-1.5 py-px font-mono text-[10px] uppercase tracking-wider ${
-                  appUpdate.status === "available" || appUpdate.status === "ready"
-                    ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
-                    : appUpdate.status === "error"
-                      ? "border-red-500/40 bg-red-500/10 text-red-300"
-                      : "border-zinc-700/80 text-zinc-400"
-                }`}
+          {/* 05 // FLAGS */}
+          <StructuralModule code="05" title="FLAGS" tag={`${flags.length} TOKENS`}>
+            <div className="p-3">
+              <label
+                htmlFor="extra-ytdlp-flags"
+                className="brutal-micro mb-2 block font-semibold text-[var(--text-primary)]"
               >
-                {appUpdate.status === "checking"
-                  ? "checking…"
-                  : appUpdate.status === "available"
-                    ? `v${appUpdate.availableVersion} available`
-                    : appUpdate.status === "downloading"
-                      ? "downloading…"
-                      : appUpdate.status === "ready"
-                        ? "ready to restart"
-                        : appUpdate.status === "up-to-date"
-                          ? "up to date"
-                          : appUpdate.status === "error"
-                            ? "error"
-                            : "idle"}
-              </span>
-            </div>
+                RAW CLI ARGUMENTS
+              </label>
+              <input
+                id="extra-ytdlp-flags"
+                value={s.extraArgs}
+                onChange={(e) => s.setExtraArgs(e.target.value)}
+                placeholder="--socket-timeout 30 --retries 10"
+                spellCheck={false}
+                className="w-full border border-[var(--border-grid)] bg-[var(--bg-panel)] px-3 py-2 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+              {flags.length > 0 ? (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {flags.map((f, i) => (
+                    <samp
+                      key={`${f}-${i}`}
+                      className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                    >
+                      {f}
+                    </samp>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  NO EXTRA FLAGS // USING YT-DLP DEFAULTS
+                </p>
+              )}
 
-            {appUpdate.releaseNotes && appHasUpdate && (
-              <p className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-zinc-400">
-                {appUpdate.releaseNotes}
-              </p>
-            )}
-
-            {appUpdate.status === "error" && appUpdate.error && (
-              <p className="mt-2 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-red-300">
-                {appUpdate.error}
-              </p>
-            )}
-
-            {appDownloading && (
-              <div className="mt-3">
-                <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400">
-                  <span>Downloading update…</span>
-                  <span className="tabular">
-                    {appUpdate.percent != null ? `${appUpdate.percent}%` : ""}
+              {hasSelectionFlags && (
+                <div className="mt-2.5 flex items-start gap-2 border border-[var(--status-warn)] bg-[var(--bg-panel)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--status-warn)]">
+                  <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                  <span>
+                    SELECTION FLAGS (-f, --match-filter) SHAPE DOWNLOADS; FORMAT MATRIX ALWAYS
+                    FETCHES UNFILTERED.
                   </span>
                 </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className="h-full rounded-full bg-emerald-400 transition-[width] duration-200"
-                    style={{ width: `${Math.min(100, Math.max(2, appUpdate.percent ?? 2))}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="mt-3 flex gap-2">
-              <button
-                onClick={() => appUpdate.checkForUpdate(false)}
-                disabled={appChecking || appDownloading}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-2 py-2 text-[12px] text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-50"
-              >
-                {appChecking ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <SearchCheck size={13} />
-                )}
-                {appChecking ? "Checking…" : "Check for updates"}
-              </button>
-
-              {appHasUpdate && (
-                <button
-                  onClick={() => appUpdate.updateAndRestart()}
-                  disabled={appDownloading}
-                  className="flex flex-[1.4] items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-2 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-emerald-300 active:scale-[0.98] disabled:opacity-50"
-                >
-                  {appDownloading ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <RefreshCw size={13} />
-                  )}
-                  {appDownloading ? "Downloading…" : "Update & Restart"}
-                </button>
               )}
             </div>
-          </div>
-        </Section>
+          </StructuralModule>
 
-        {s.notice && (
-          <motion.div
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            className={`rounded-xl border p-3 ${
-              s.noticeTone === "error"
-                ? "border-red-500/30 bg-red-500/5"
-                : "border-zinc-800 bg-zinc-900/60"
-            }`}
-          >
-            <p
-              className={`font-mono text-[11px] leading-relaxed ${
-                s.noticeTone === "error" ? "text-red-300" : "text-zinc-300"
+          {/* Notice */}
+          {s.notice && (
+            <div
+              className={`border p-3 ${
+                s.noticeTone === "error"
+                  ? "border-[var(--status-error)] bg-[var(--accent-soft)] text-[var(--status-error)]"
+                  : "border-[var(--border-grid)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
               }`}
             >
-              {s.notice}
-            </p>
-            <button
-              onClick={() => s.dismissNotice()}
-              className="mt-1.5 font-mono text-[11px] text-zinc-600 transition hover:text-zinc-300"
-            >
-              dismiss
-            </button>
-          </motion.div>
-        )}
+              <p className="font-mono text-[11.5px] leading-relaxed">{s.notice}</p>
+              <button
+                type="button"
+                onClick={() => s.dismissNotice()}
+                className="mt-2 border border-current px-2 py-0.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] transition-opacity hover:opacity-75"
+              >
+                [ DISMISS ]
+              </button>
+            </div>
+          )}
 
-        <div className="flex items-center gap-2 rounded-xl border border-zinc-800/70 px-3.5 py-3">
-          <Gauge size={13} className="shrink-0 text-zinc-600" />
-          <p className="font-mono text-[10px] leading-relaxed text-zinc-600">
-            Fragment downloads run {effectiveFragments}-way parallel; the engine re-checks
-            itself at most once a day.
-          </p>
+          {/* Footer telemetry */}
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-2 font-mono text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+            TELEMETRY // {effectiveFragments}-WAY FRAGMENT CONCURRENCY // ENGINE SELF-CHECK MAX 1X/24H
+          </div>
         </div>
-      </div>
-    </motion.aside>
+      </motion.aside>
     </>
   );
 }
