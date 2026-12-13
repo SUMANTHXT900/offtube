@@ -1,6 +1,6 @@
 [package]
 name = "offtube"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offtube — personal offline-first YouTube downloader"
 authors = ["SAI SUMANTH"]
 license = "MIT"

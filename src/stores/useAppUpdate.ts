@@ -24,7 +24,7 @@ interface AppUpdateState {
   updateAndRestart: () => Promise<void>;
 }
 
-const FALLBACK_VERSION = "0.2.0";
+const FALLBACK_VERSION = "0.2.1";
 
 let initialized = false;
 let pendingUpdate: Update | null = null;
