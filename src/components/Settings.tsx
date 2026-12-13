@@ -14,7 +14,7 @@ import { useTheme, type ThemeAutoRule, type ThemeMode } from "../stores/useTheme
 export function EngineDot() {
   const engine = useSettings((s) => s.engine);
   const v = engine?.installedVersion;
-  const dotColor = v ? "bg-[var(--status-live)]" : "bg-[var(--status-error)]";
+  const dotColor = v ? "bg-[var(--status-live)]" : "bg-[var(--status-error-fill)]";
 
   return (
     <span
@@ -89,6 +89,25 @@ function StructuralModule({
   );
 }
 
+/** APG radio-group keyboard pattern: arrows move + activate. */
+function onRadioGroupKeyDown(e: {
+  key: string;
+  currentTarget: HTMLElement;
+  preventDefault: () => void;
+}) {
+  if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  const radios = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
+  );
+  const idx = radios.indexOf(document.activeElement as HTMLElement);
+  if (idx < 0 || radios.length === 0) return;
+  e.preventDefault();
+  const dir = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+  const next = radios[(idx + dir + radios.length) % radios.length];
+  next?.focus();
+  next?.click();
+}
+
 const SELECTION_EXACT = new Set([
   "-f",
   "--format",
@@ -101,6 +120,30 @@ const SELECTION_EXACT = new Set([
   "--min-views",
   "--max-views",
 ]);
+
+/** Mirrors the backend extra-args denylist (sidecar.rs) — shown as a
+ *  warning only; the backend hard-blocks at download/fetch time. */
+function isBlockedFlag(token: string): boolean {
+  if (token === "--") return true;
+  const name = token.split("=")[0];
+  if (name.startsWith("--exec") || name.startsWith("--write-")) return true;
+  if (
+    [
+      "--config-location", "--config-locations", "--output", "--paths",
+      "--batch-file", "--load-info-json", "--downloader", "--downloader-args",
+      "--external-downloader", "--external-downloader-args", "--plugin-dirs",
+      "--use-postprocessor", "--postprocessor-args", "--print-to-file",
+      "--cookies-from-browser", "-o", "-P", "-a",
+    ].includes(name)
+  ) {
+    return true;
+  }
+  return (
+    !name.startsWith("--") &&
+    name.length > 2 &&
+    (name.startsWith("-o") || name.startsWith("-P") || name.startsWith("-a"))
+  );
+}
 
 function isSelectionFlag(token: string): boolean {
   if (SELECTION_EXACT.has(token)) return true;
@@ -146,6 +189,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [, setTick] = useState(0);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const panelRef = useRef<HTMLElement>(null);
 
   const updating = !!s.busy.update;
   const checking = !!s.busy.check;
@@ -158,12 +202,46 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const prog = s.engineProgress;
   const flags = s.extraArgs.split(/\s+/).filter(Boolean);
   const hasSelectionFlags = flags.some(isSelectionFlag);
+  const blockedFlags = flags.filter(isBlockedFlag);
   const effectiveFragments = s.fragments ?? s.bandwidth?.fragments ?? 4;
 
   const handleClose = () => {
     void useSettings.getState().flushExtraArgs();
     onCloseRef.current();
   };
+
+  // Focus management for the modal drawer: focus the first control on
+  // open, trap Tab inside the panel, restore focus to the trigger on close.
+  useEffect(() => {
+    const panel = panelRef.current;
+    const prevActive = document.activeElement as HTMLElement | null;
+    panel
+      ?.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])")
+      ?.focus();
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !panel) return;
+      const focusables = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled])",
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onTab);
+      prevActive?.focus?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -214,6 +292,8 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         aria-hidden="true"
       />
       <motion.aside
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Preferences"
@@ -221,7 +301,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         animate={{ x: 0 }}
         exit={{ x: 420 }}
         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-        className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-full flex-col border-l-2 border-[var(--border-grid)] bg-[var(--bg-canvas)]"
+        className="fixed right-0 top-0 z-[60] flex h-full w-[420px] max-w-full flex-col border-l-2 border-[var(--border-grid)] bg-[var(--bg-canvas)]"
       >
         {/* Header */}
         <header className="flex items-center justify-between border-b-2 border-[var(--border-grid)] bg-[var(--bg-panel)] px-4 py-3.5">
@@ -247,11 +327,33 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
 
         {/* Scrollable structural modules */}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {/* Notice — pinned to the top so failures are never off-screen */}
+          {s.notice && (
+            <div
+              role={s.noticeTone === "error" ? "alert" : "status"}
+              className={`border p-3 ${
+                s.noticeTone === "error"
+                  ? "border-[var(--status-error)] bg-[var(--accent-soft)] text-[var(--status-error)]"
+                  : "border-[var(--border-grid)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+              }`}
+            >
+              <p className="font-mono text-[11.5px] leading-relaxed">{s.notice}</p>
+              <button
+                type="button"
+                onClick={() => s.dismissNotice()}
+                className="mt-2 border border-current px-2 py-0.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] transition-opacity hover:opacity-75"
+              >
+                [ DISMISS ]
+              </button>
+            </div>
+          )}
+
           {/* 01 // APPEARANCE */}
           <StructuralModule code="01" title="APPEARANCE" tag={theme.resolved.toUpperCase()}>
             <div className="p-3">
               <div
                 role="radiogroup"
+                onKeyDown={onRadioGroupKeyDown}
                 aria-label="Appearance mode"
                 className="grid grid-cols-3 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
               >
@@ -279,7 +381,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
               <div className="mt-2.5 flex items-center gap-2">
                 <span
                   className={`inline-block h-2 w-2 shrink-0 ${
-                    theme.resolved === "dark" ? "bg-[var(--accent)]" : "bg-[var(--text-primary)]"
+                    theme.resolved === "dark" ? "bg-[var(--accent-fill)]" : "bg-[var(--text-primary)]"
                   }`}
                   aria-hidden="true"
                 />
@@ -301,6 +403,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                 </div>
                 <div
                   role="radiogroup"
+                  onKeyDown={onRadioGroupKeyDown}
                   aria-label="Auto theme rule"
                   className="grid grid-cols-3 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
                 >
@@ -373,6 +476,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
 
               <div
                 role="radiogroup"
+                onKeyDown={onRadioGroupKeyDown}
                 aria-label="Parallel fragments"
                 className="grid grid-cols-6 border border-[var(--border-grid)] divide-x divide-[var(--border-grid)]"
               >
@@ -496,11 +600,22 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                       {appUpdate.percent != null ? `${appUpdate.percent}%` : ""}
                     </span>
                   </div>
-                  <div className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                    <div
-                      className="h-full bg-[var(--accent)] transition-[width] duration-150"
-                      style={{ width: `${Math.min(100, Math.max(2, appUpdate.percent ?? 2))}%` }}
-                    />
+                  <div
+                    role="progressbar"
+                    aria-label="App update download"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={appUpdate.percent ?? undefined}
+                    className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]"
+                  >
+                    {appUpdate.percent == null ? (
+                      <div className="h-full w-1/3 animate-pulse bg-[var(--accent-fill)]" />
+                    ) : (
+                      <div
+                        className="h-full bg-[var(--accent-fill)] transition-[width] duration-150"
+                        style={{ width: `${Math.min(100, Math.max(0, appUpdate.percent))}%` }}
+                      />
+                    )}
                   </div>
                 </div>
               )}
@@ -523,7 +638,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                     type="button"
                     onClick={() => appUpdate.updateAndRestart()}
                     disabled={appDownloading}
-                    className="flex flex-[1.2] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    className="flex flex-[1.2] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent-fill)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-fill-hover)] disabled:opacity-50"
                   >
                     {appDownloading && <Loader2 size={12} className="animate-spin" />}
                     {appDownloading ? "[ INSTALLING... ]" : "[ UPDATE & RESTART ]"}
@@ -560,7 +675,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                       className={`h-1.5 w-1.5 ${
                         s.engine?.ffmpegOk
                           ? "bg-[var(--status-live)]"
-                          : "bg-[var(--status-error)]"
+                          : "bg-[var(--status-error-fill)]"
                       }`}
                     />
                     <span
@@ -626,11 +741,22 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                       {prog.percent != null ? `${prog.percent.toFixed(0)}%` : ""}
                     </span>
                   </div>
-                  <div className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                    <div
-                      className="h-full bg-[var(--accent)] transition-[width] duration-150"
-                      style={{ width: `${Math.min(100, Math.max(2, prog.percent ?? 2))}%` }}
-                    />
+                  <div
+                    role="progressbar"
+                    aria-label="Engine update"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={prog.percent ?? undefined}
+                    className="mt-1.5 h-2 w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]"
+                  >
+                    {prog.percent == null ? (
+                      <div className="h-full w-1/3 animate-pulse bg-[var(--accent-fill)]" />
+                    ) : (
+                      <div
+                        className="h-full bg-[var(--accent-fill)] transition-[width] duration-150"
+                        style={{ width: `${Math.min(100, Math.max(0, prog.percent))}%` }}
+                      />
+                    )}
                   </div>
                   <p
                     className="mt-1 truncate font-mono text-[10.5px] text-[var(--text-muted)]"
@@ -659,7 +785,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                   disabled={
                     checking || updating || (s.updateCheck != null && !s.updateCheck.updateAvailable)
                   }
-                  className="flex flex-[1.3] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                  className="flex flex-[1.3] items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--accent-fill)] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
                 >
                   {updating && <Loader2 size={12} className="animate-spin" />}
                   {updating
@@ -731,28 +857,21 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                   </span>
                 </div>
               )}
+
+              {blockedFlags.length > 0 && (
+                <div
+                  role="alert"
+                  className="mt-2.5 flex items-start gap-2 border border-[var(--status-error)] bg-[var(--accent-soft)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--status-error)]"
+                >
+                  <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                  <span>
+                    BLOCKED BY OFFTUBE: {blockedFlags.join(", ")} — THESE RUN COMMANDS OR
+                    WRITE OUTSIDE THE DOWNLOAD FOLDER AND ARE REJECTED AT FETCH/DOWNLOAD TIME.
+                  </span>
+                </div>
+              )}
             </div>
           </StructuralModule>
-
-          {/* Notice */}
-          {s.notice && (
-            <div
-              className={`border p-3 ${
-                s.noticeTone === "error"
-                  ? "border-[var(--status-error)] bg-[var(--accent-soft)] text-[var(--status-error)]"
-                  : "border-[var(--border-grid)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-              }`}
-            >
-              <p className="font-mono text-[11.5px] leading-relaxed">{s.notice}</p>
-              <button
-                type="button"
-                onClick={() => s.dismissNotice()}
-                className="mt-2 border border-current px-2 py-0.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] transition-opacity hover:opacity-75"
-              >
-                [ DISMISS ]
-              </button>
-            </div>
-          )}
 
           {/* Footer telemetry */}
           <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-2 font-mono text-[10.5px] leading-relaxed text-[var(--text-muted)]">

@@ -49,7 +49,7 @@ export interface QueueItem {
 
 interface QueueState {
   items: QueueItem[];
-  fetchUrl: (url: string) => Promise<void>;
+  fetchUrl: (url: string) => Promise<boolean>;
   /** Write the key into the item's *active* mode bucket. */
   setSelKey: (id: string, key: SelKey) => void;
   /** Flip Video ↔ Audio. Each mode keeps its own key. */
@@ -123,7 +123,12 @@ export const useQueue = create<QueueState>()(
 
   fetchUrl: async (rawUrl: string) => {
     const url = rawUrl.trim();
-    if (!url) return;
+    if (!url) return false;
+    // Dedupe: paste-autofetch + Enter (or double Enter) must not fire the
+    // same metadata fetch twice.
+    if (get().items.some((it) => it.url.trim() === url && it.status === "fetching")) {
+      return false;
+    }
     const id = nextId();
     set((s) => ({
       items: [
@@ -147,6 +152,7 @@ export const useQueue = create<QueueState>()(
       set((s) => ({
         items: s.items.map((it) => (it.id === id ? metaToItem(id, url, meta) : it)),
       }));
+      return true;
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       set((s) => ({
@@ -154,6 +160,7 @@ export const useQueue = create<QueueState>()(
           it.id === id ? { ...it, status: "error" as const, error } : it,
         ),
       }));
+      return false;
     }
   },
 
@@ -212,11 +219,12 @@ export const useQueue = create<QueueState>()(
   },
 
   cancel: async (id: string) => {
+    // Optimistic: flip the row instantly so Stop always feels alive;
+    // markCancelled is guarded to in-flight statuses, and the backend
+    // terminal event confirms (idempotent).
+    get().markCancelled(id);
     try {
-      // Optimistic: flip the row instantly so Stop always feels alive;
-      // the download-cancelled event confirms (idempotent).
-      const stopped = await api.cancelDownload(id);
-      if (stopped) get().markCancelled(id);
+      await api.cancelDownload(id);
     } catch {
       // The task may already have exited; the terminal event still lands.
     }
@@ -224,7 +232,12 @@ export const useQueue = create<QueueState>()(
 
   remove: (id: string) => {
     const item = get().items.find((it) => it.id === id);
-    if (item && (item.status === "downloading" || item.status === "merging")) {
+    if (
+      item &&
+      (item.status === "downloading" || item.status === "merging" || item.status === "fetching")
+    ) {
+      // Fetches register in the same backend active map, so this also
+      // kills a stuck yt-dlp extraction instead of orphaning it.
       api.cancelDownload(id).catch(() => {});
     }
     set((s) => ({ items: s.items.filter((it) => it.id !== id) }));
@@ -242,7 +255,12 @@ export const useQueue = create<QueueState>()(
       items: s.items.map((it) => {
         if (it.id !== id) return it;
         if (it.status !== "downloading" && it.status !== "merging") return it;
-        const nextStatus = p.status === "merging" ? ("merging" as const) : it.status;
+        const nextStatus =
+          p.status === "merging"
+            ? ("merging" as const)
+            : p.status === "downloading"
+              ? ("downloading" as const)
+              : it.status;
         return {
           ...it,
           status: nextStatus,
@@ -282,7 +300,7 @@ export const useQueue = create<QueueState>()(
   markFailed: (id, error) =>
     set((s) => ({
       items: s.items.map((it) =>
-        it.id === id
+        it.id === id && (it.status === "downloading" || it.status === "merging")
           ? { ...it, status: "error" as const, error, speed: null, eta: null }
           : it,
       ),
@@ -300,8 +318,18 @@ export const useQueue = create<QueueState>()(
     {
       name: "offtube-queue",
       version: 1,
-      // Persist the list only — actions stay in memory.
-      partialize: (s) => ({ items: s.items }),
+      // Persist the list only — actions stay in memory. Strip transient
+      // per-tick fields so every progress line doesn't re-serialize them.
+      partialize: (s) => ({
+        items: s.items.map((it) => ({
+          ...it,
+          progress: null,
+          speed: null,
+          eta: null,
+          total: null,
+          stage: null,
+        })),
+      }),
       merge: (persisted, current) => {
         const saved = (persisted as { items?: QueueItem[] } | undefined)?.items ?? [];
         // Anything mid-flight when the app closed goes back to ready, keeping

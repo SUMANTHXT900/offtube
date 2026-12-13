@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence, MotionConfig } from "framer-motion";
 import { useEffect, useState } from "react";
 import { Queue } from "./components/Queue";
 import { EngineDot, SettingsPanel } from "./components/Settings";
@@ -35,6 +35,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const loadSettings = useSettings((s) => s.load);
   const loaded = useSettings((s) => s.loaded);
+  const loadFailed = useSettings((s) => s.loadFailed);
   const downloadDir = useSettings((s) => s.downloadDir);
   const engine = useSettings((s) => s.engine);
   const appVersion = useAppUpdate((s) => s.appVersion);
@@ -78,32 +79,41 @@ export default function App() {
     let alive = true;
 
     (async () => {
-      const regs = await Promise.all([
-        listen<ProgressEvent>("download-progress", (e) =>
-          qs.applyProgress(e.payload.id, e.payload),
-        ),
-        listen<DoneEvent>("download-complete", (e) =>
-          qs.markDone(e.payload.id, e.payload.path),
-        ),
-        listen<FailEvent>("download-error", (e) =>
-          qs.markFailed(e.payload.id, e.payload.error),
-        ),
-        listen<DoneEvent>("download-cancelled", (e) =>
-          qs.markCancelled(e.payload.id),
-        ),
-        listen<EngineStatus>("engine-status", (e) =>
-          useSettings.getState().setEngine(e.payload),
-        ),
-        listen<BandwidthStatus>("bandwidth-status", (e) =>
-          useSettings.getState().setBandwidth(e.payload),
-        ),
-        listen<FetchProgress>("fetch-progress", (e) =>
-          qs.applyFetchStage(e.payload.id, e.payload.stage),
-        ),
-        listen<EngineProgress>("engine-progress", (e) =>
-          useSettings.getState().setEngineProgress(e.payload),
-        ),
-      ]);
+      // Each listener fails independently: one rejected registration must
+      // not silently deafen the whole UI.
+      const guard = <T,>(p: Promise<T>): Promise<T | (() => void)> =>
+        p.catch((err) => {
+          console.error("offtube: event listener registration failed", err);
+          return () => {};
+        });
+      const regs = (
+        await Promise.all([
+          guard(listen<ProgressEvent>("download-progress", (e) =>
+            qs.applyProgress(e.payload.id, e.payload),
+          )),
+          guard(listen<DoneEvent>("download-complete", (e) =>
+            qs.markDone(e.payload.id, e.payload.path),
+          )),
+          guard(listen<FailEvent>("download-error", (e) =>
+            qs.markFailed(e.payload.id, e.payload.error),
+          )),
+          guard(listen<DoneEvent>("download-cancelled", (e) =>
+            qs.markCancelled(e.payload.id),
+          )),
+          guard(listen<EngineStatus>("engine-status", (e) =>
+            useSettings.getState().setEngine(e.payload),
+          )),
+          guard(listen<BandwidthStatus>("bandwidth-status", (e) =>
+            useSettings.getState().setBandwidth(e.payload),
+          )),
+          guard(listen<FetchProgress>("fetch-progress", (e) =>
+            qs.applyFetchStage(e.payload.id, e.payload.stage),
+          )),
+          guard(listen<EngineProgress>("engine-progress", (e) =>
+            useSettings.getState().setEngineProgress(e.payload),
+          )),
+        ])
+      ).filter((r): r is () => void => typeof r === "function");
       if (!alive) {
         regs.forEach((u) => u());
         return;
@@ -134,6 +144,7 @@ export default function App() {
         : `[ UPDATE // v${availableVersion} ]`;
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Physical paper/CRT texture overlays */}
       <div aria-hidden="true" className="brutal-grain pointer-events-none fixed inset-0 z-50" />
@@ -173,7 +184,7 @@ export default function App() {
                       ? "Restart to apply update"
                       : `Update available: v${availableVersion}`
                   }
-                  className="brutal-micro tabular flex cursor-pointer items-center gap-1.5 rounded-none border border-[var(--accent)] bg-[var(--accent)] px-2.5 py-1.5 font-semibold text-[var(--accent-ink)] transition-colors hover:border-[var(--accent-hover)] hover:bg-[var(--accent-hover)]"
+                  className="brutal-micro tabular flex cursor-pointer items-center gap-1.5 rounded-none border border-[var(--accent)] bg-[var(--accent-fill)] px-2.5 py-1.5 font-semibold text-[var(--accent-ink)] transition-colors hover:border-[var(--accent-fill-hover)] hover:bg-[var(--accent-fill-hover)]"
                 >
                   {updateStatus === "downloading" && (
                     <span
@@ -188,7 +199,7 @@ export default function App() {
 
             <div className="flex items-center px-3 py-2">
               <div
-                role="group"
+                role="radiogroup"
                 aria-label="Appearance mode"
                 title={themeReason}
                 className="inline-flex items-stretch divide-x divide-[var(--border-hairline)] rounded-none border border-[var(--border-grid)] bg-[var(--bg-surface)]"
@@ -199,8 +210,9 @@ export default function App() {
                     <button
                       key={mode}
                       type="button"
+                      role="radio"
+                      aria-checked={active}
                       onClick={() => setThemeMode(mode)}
-                      aria-pressed={active}
                       title={active ? themeReason : `Theme: ${label}`}
                       className={`brutal-micro flex cursor-pointer items-center gap-1.5 rounded-none px-2.5 py-1 font-medium transition-colors ${
                         active
@@ -211,7 +223,7 @@ export default function App() {
                       {active && (
                         <span
                           aria-hidden="true"
-                          className="inline-block h-1.5 w-1.5 bg-[var(--accent)]"
+                          className="inline-block h-1.5 w-1.5 bg-[var(--accent-fill)]"
                         />
                       )}
                       <span>{label}</span>
@@ -229,7 +241,7 @@ export default function App() {
                 title="Preferences (Ctrl+, / Cmd+,)"
                 className={`brutal-micro cursor-pointer rounded-none border px-2.5 py-1 font-semibold transition-colors ${
                   settingsOpen
-                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                    ? "border-[var(--accent)] bg-[var(--accent-fill)] text-[var(--accent-ink)]"
                     : "border-[var(--border-grid)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
@@ -250,19 +262,32 @@ export default function App() {
       <footer className="rounded-none border-t border-[var(--border-grid)] bg-[var(--bg-panel)]">
         <div className="mx-auto flex min-h-10 max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:border-x sm:border-[var(--border-hairline)] sm:px-5">
           <data
-            value={inTauri && loaded ? downloadDir : ""}
-            title={inTauri && loaded ? downloadDir : undefined}
+            value={inTauri && loaded && !loadFailed ? downloadDir : ""}
+            title={inTauri && loaded && !loadFailed ? downloadDir : undefined}
             className="brutal-micro min-w-0 truncate text-[var(--text-secondary)]"
           >
             {!inTauri
               ? "PREVIEW MODE // NO DESKTOP FS"
-              : loaded
-                ? downloadDir
-                : "LOADING OUTPUT DIR…"}
+              : loadFailed
+                ? "OUTPUT DIR UNAVAILABLE // BACKEND UNREACHABLE"
+                : loaded
+                  ? downloadDir
+                  : "LOADING OUTPUT DIR…"}
           </data>
-          <samp className="brutal-micro tabular shrink-0 text-[var(--text-secondary)]">
-            {themeReason} // {engineStatusLabel}
-          </samp>
+          <span className="flex shrink-0 items-center gap-2">
+            {inTauri && loaded && !engine?.installedVersion && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="brutal-micro cursor-pointer border border-[var(--status-error)] bg-[var(--bg-surface)] px-2 py-0.5 font-bold text-[var(--status-error)] transition-colors hover:bg-[var(--status-error-fill)] hover:text-[var(--accent-ink)]"
+              >
+                [ FIX IN PREFS ]
+              </button>
+            )}
+            <samp className="brutal-micro tabular shrink-0 text-[var(--text-secondary)]">
+              {themeReason} // {engineStatusLabel}
+            </samp>
+          </span>
         </div>
       </footer>
 
@@ -270,5 +295,6 @@ export default function App() {
         {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 }

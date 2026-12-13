@@ -22,6 +22,7 @@ interface SettingsState {
   notice: string | null;
   noticeTone: "info" | "error";
   loaded: boolean;
+  loadFailed: boolean;
   load: () => Promise<void>;
   setDownloadDir: (dir: string | null) => Promise<void>;
   pickDir: () => Promise<void>;
@@ -60,6 +61,7 @@ export const useSettings = create<SettingsState>()((set, get) => ({
   notice: null,
   noticeTone: "info",
   loaded: false,
+  loadFailed: false,
 
   load: async () => {
     set((s) => ({ busy: { ...s.busy, load: true } }));
@@ -81,9 +83,12 @@ export const useSettings = create<SettingsState>()((set, get) => ({
         bandwidth,
         engine,
         loaded: true,
+        loadFailed: false,
       }));
     } catch (e) {
-      set({ notice: errMsg(e), noticeTone: "error" });
+      // loaded=true with loadFailed so the footer shows an error state
+      // instead of "LOADING OUTPUT DIR…" forever.
+      set({ notice: errMsg(e), noticeTone: "error", loaded: true, loadFailed: true });
     } finally {
       set((s) => ({ busy: { ...s.busy, load: false } }));
     }

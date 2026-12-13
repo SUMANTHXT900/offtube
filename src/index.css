@@ -21,16 +21,21 @@
 
   --text-primary: #0b0b0b;
   --text-secondary: #3d3d39;
-  --text-muted: #6e6e68;
+  /* ≥4.5:1 on every light surface (was 4.19:1 on panel) */
+  --text-muted: #5c5c55;
 
-  --accent: #e61919;
-  --accent-hover: #c91414;
+  --accent: #c91414;
+  --accent-hover: #a81212;
+  /* Fill variant for buttons/badges with white ink on top */
+  --accent-fill: #c91414;
+  --accent-fill-hover: #a81212;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(230, 25, 25, 0.1);
+  --accent-soft: rgba(201, 20, 20, 0.1);
 
   --status-live: #15803d;
-  --status-warn: #b45309;
-  --status-error: #e61919;
+  --status-warn: #92400e;
+  --status-error: #b91c1c;
+  --status-error-fill: #b91c1c;
 
   --scrollbar-thumb: #111111;
   --scrollbar-track: #eae8e2;
@@ -55,16 +60,21 @@
 
   --text-primary: #eaeaea;
   --text-secondary: #a1a1aa;
-  --text-muted: #6c6c75;
+  /* ≥4.5:1 on every dark surface (was 3.47:1 on surface) */
+  --text-muted: #8f8f98;
 
   --accent: #ff2a2a;
   --accent-hover: #e01e1e;
+  /* Darker fill so white ink passes AA (white on #ff2a2a was 3.74:1) */
+  --accent-fill: #d61f1f;
+  --accent-fill-hover: #b81a1a;
   --accent-ink: #ffffff;
   --accent-soft: rgba(255, 42, 42, 0.14);
 
   --status-live: #4af626;
   --status-warn: #f59e0b;
   --status-error: #ff2a2a;
+  --status-error-fill: #c81e1e;
 
   --scrollbar-thumb: #52525b;
   --scrollbar-track: #121215;
@@ -82,6 +92,27 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* One global keyboard focus indicator for every interactive element. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .brutal-grain,
+  .brutal-scanlines {
+    display: none;
+  }
 }
 
 ::selection {

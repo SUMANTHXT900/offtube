@@ -4,6 +4,21 @@ import { useSettings } from "../stores/useSettings";
 
 const URL_HINT = /^https?:\/\/\S+/i;
 
+/** Mirror of the backend boundary check: http(s) scheme + a real host. */
+function validateUrlInput(text: string): string | null {
+  try {
+    const u = new URL(text);
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return "ONLY http:// AND https:// LINKS WORK.";
+    }
+    if (!u.hostname) return "LINK HAS NO HOST.";
+    if (u.username || u.password) return "LINKS WITH EMBEDDED CREDENTIALS ARE NOT SUPPORTED.";
+    return null;
+  } catch {
+    return "NOT A VALID URL — EXPECTED https://…";
+  }
+}
+
 function isEditableElement(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable;
@@ -11,6 +26,7 @@ function isEditableElement(el: EventTarget | null): boolean {
 
 export function UrlBar() {
   const [url, setUrl] = useState("");
+  const [inputError, setInputError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fetchUrl = useQueue((s) => s.fetchUrl);
   const fetchingCount = useQueue((s) =>
@@ -21,16 +37,21 @@ export function UrlBar() {
   const submit = async (raw?: string) => {
     const trimmed = (raw ?? url).trim();
     if (!trimmed) return;
+    const problem = validateUrlInput(trimmed);
+    if (problem) {
+      setInputError(problem);
+      return;
+    }
+    setInputError(null);
     const manageInput = raw === undefined || trimmed === url.trim();
     if (manageInput) {
       setUrl(trimmed);
     }
-    try {
-      await fetchUrl(trimmed);
-    } finally {
-      if (manageInput) {
-        setUrl((cur) => (cur.trim() === trimmed ? "" : cur));
-      }
+    // Only clear the input on success — a failed fetch keeps the URL so
+    // the user can fix/retry without going back to the clipboard.
+    const ok = await fetchUrl(trimmed);
+    if (ok && manageInput) {
+      setUrl((cur) => (cur.trim() === trimmed ? "" : cur));
     }
   };
 
@@ -48,11 +69,8 @@ export function UrlBar() {
 
       if (useSettings.getState().autofetch) {
         void (async () => {
-          try {
-            await useQueue.getState().fetchUrl(text);
-          } finally {
-            setUrl((cur) => (cur.trim() === text ? "" : cur));
-          }
+          const ok = await useQueue.getState().fetchUrl(text);
+          if (ok) setUrl((cur) => (cur.trim() === text ? "" : cur));
         })();
       }
     };
@@ -70,11 +88,8 @@ export function UrlBar() {
       e.preventDefault();
       setUrl(text);
       void (async () => {
-        try {
-          await fetchUrl(text);
-        } finally {
-          setUrl((cur) => (cur.trim() === text ? "" : cur));
-        }
+        const ok = await fetchUrl(text);
+        if (ok) setUrl((cur) => (cur.trim() === text ? "" : cur));
       })();
     }
   };
@@ -94,7 +109,7 @@ export function UrlBar() {
                 aria-live="polite"
                 className="brutal-micro tabular inline-flex items-center gap-1.5 rounded-none border border-[var(--accent)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent)]"
               >
-                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-none bg-[var(--accent)]" />
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-none bg-[var(--accent-fill)]" />
                 [ FETCHING{fetchingCount > 1 ? ` ×${fetchingCount}` : ""} ]
               </span>
             )}
@@ -150,7 +165,12 @@ export function UrlBar() {
               type="text"
               inputMode="url"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              aria-invalid={inputError ? true : undefined}
+              aria-describedby={inputError ? "url-input-error" : undefined}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                if (inputError) setInputError(null);
+              }}
               onPaste={onInputPaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -188,12 +208,23 @@ export function UrlBar() {
             type="button"
             onClick={() => void submit()}
             disabled={!url.trim()}
-            className="brutal-micro h-11 shrink-0 cursor-pointer rounded-none border-t border-[var(--border-grid)] bg-[var(--accent)] px-5 font-bold tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] sm:border-t-0 sm:border-l"
+            className="brutal-micro h-11 shrink-0 cursor-pointer rounded-none border-t border-[var(--border-grid)] bg-[var(--accent-fill)] px-5 font-bold tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-fill-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] sm:border-t-0 sm:border-l"
           >
             [ FETCH &gt;&gt;&gt; ]
           </button>
         </div>
       </div>
+
+      {inputError && (
+        <p
+          id="url-input-error"
+          role="alert"
+          className="brutal-micro mt-2 border border-[var(--status-error)] bg-[var(--accent-soft)] px-2 py-1 font-bold text-[var(--status-error)]"
+        >
+          {"// "}
+          {inputError}
+        </p>
+      )}
 
       <p className="brutal-micro mt-2 px-0.5 text-[var(--text-muted)]">
         {autofetch

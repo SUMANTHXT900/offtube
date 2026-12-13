@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import { fmtBytes, fmtCount, fmtDuration, shortCodec } from "../lib/format";
 import {
   buildLadder,
@@ -108,7 +108,7 @@ function getStatusBadge(status: QueueItem["status"]): {
       return {
         label: "[ ACTIVE ]",
         className:
-          "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]",
+          "border-[var(--accent)] bg-[var(--accent-fill)] text-[var(--accent-ink)]",
       };
     case "merging":
       return {
@@ -126,7 +126,7 @@ function getStatusBadge(status: QueueItem["status"]): {
       return {
         label: "[ ERR ]",
         className:
-          "border-[var(--status-error)] bg-[var(--status-error)] text-[var(--accent-ink)]",
+          "border-[var(--status-error)] bg-[var(--status-error-fill)] text-[var(--accent-ink)]",
       };
     case "cancelled":
       return {
@@ -150,7 +150,7 @@ function StatusReadout({ item }: { item: QueueItem }) {
         <span className="brutal-micro inline-flex items-center gap-2 text-[var(--text-secondary)]">
           <span
             aria-hidden="true"
-            className="inline-block h-2 w-2 animate-pulse bg-[var(--accent)]"
+            className="inline-block h-2 w-2 animate-pulse bg-[var(--accent-fill)]"
           />
           <span>{item.stage ?? "FETCHING AVAILABLE FORMATS..."}</span>
         </span>
@@ -193,6 +193,9 @@ function StatusReadout({ item }: { item: QueueItem }) {
     case "completed":
       return (
         <div className="flex min-w-0 items-center gap-2">
+          <span className="sr-only" role="status">
+            Download complete{item.title ? `: ${item.title}` : ""}
+          </span>
           <span className="brutal-micro shrink-0 font-bold text-[var(--status-live)]">
             Saved
           </span>
@@ -222,14 +225,21 @@ function StatusReadout({ item }: { item: QueueItem }) {
           className="brutal-micro inline-flex min-w-0 items-center gap-1.5 text-[var(--status-error)]"
           title={item.error ?? "Download failed"}
         >
-          <span className="shrink-0 font-bold">ERR //</span>
-          <span className="truncate">{item.error ?? "DOWNLOAD FAILED"}</span>
+          <span className="sr-only" role="alert">
+            Download failed{item.title ? ` for ${item.title}` : ""}:{" "}
+            {item.error ?? "unknown error"}
+          </span>
+          <span className="shrink-0 font-bold" aria-hidden="true">ERR //</span>
+          <span className="truncate" aria-hidden="true">{item.error ?? "DOWNLOAD FAILED"}</span>
         </span>
       );
     case "cancelled":
       return (
         <span className="brutal-micro text-[var(--text-muted)]">
-          HALTED // TRANSFER CANCELLED
+          <span className="sr-only" role="status">
+            Download cancelled{item.title ? `: ${item.title}` : ""}
+          </span>
+          <span aria-hidden="true">HALTED // TRANSFER CANCELLED</span>
         </span>
       );
     default:
@@ -250,6 +260,7 @@ function VideoOptionRow({
   selected: boolean;
   onPick: () => void;
 }) {
+  // Mutually-exclusive pick → radio semantics (rendered inside radiogroup).
   const detail = [
     row.vcodec ? shortCodec(row.vcodec).toUpperCase() : "AUTO",
     row.acodec
@@ -266,8 +277,9 @@ function VideoOptionRow({
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={selected}
       onClick={onPick}
-      aria-pressed={selected}
       className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors ${
         selected
           ? "bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -293,7 +305,7 @@ function VideoOptionRow({
               {formatBrutalLabel(row.label)}
             </span>
             {row.hdr && (
-              <span className="border border-[var(--accent)] bg-[var(--accent)] px-1 py-px font-mono text-[9px] font-bold leading-none text-[var(--accent-ink)]">
+              <span className="border border-[var(--accent)] bg-[var(--accent-fill)] px-1 py-px font-mono text-[9px] font-bold leading-none text-[var(--accent-ink)]">
                 HDR
               </span>
             )}
@@ -325,8 +337,9 @@ function AudioOptionRow({
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={selected}
       onClick={onPick}
-      aria-pressed={selected}
       className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors ${
         selected
           ? "bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -393,7 +406,7 @@ function FormatMatrixBar({
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-2">
       <div
-        role="group"
+        role="radiogroup"
         aria-label="Media format"
         className="inline-flex divide-x divide-[var(--border-grid)] border border-[var(--border-grid)] bg-[var(--bg-panel)]"
       >
@@ -409,7 +422,8 @@ function FormatMatrixBar({
               key={t.m}
               type="button"
               disabled={!t.enabled}
-              aria-pressed={activeSeg}
+              role="radio"
+              aria-checked={activeSeg}
               onClick={() => setMode(item.id, t.m)}
               className={`brutal-micro px-2.5 py-1 font-bold transition-colors ${
                 activeSeg
@@ -487,7 +501,11 @@ function FormatMatrixDrawer({
           </span>
         </div>
 
-        <div className="grid gap-px border border-[var(--border-grid)] bg-[var(--border-hairline)]">
+        <div
+          role="radiogroup"
+          aria-label={video ? "Video quality" : "Audio quality"}
+          className="grid gap-px border border-[var(--border-grid)] bg-[var(--border-hairline)]"
+        >
           {video
             ? ladder.videoRows.map((row) => (
                 <VideoOptionRow
@@ -527,25 +545,25 @@ function FormatMatrixDrawer({
             <table className="w-full border-collapse font-mono text-[11px]">
               <thead className="sticky top-0 border-b border-[var(--border-grid)] bg-[var(--bg-panel)] text-left text-[var(--text-secondary)]">
                 <tr>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2.5 py-1.5 font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2.5 py-1.5 font-bold">
                     ID
                   </th>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
                     FMT
                   </th>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
                     QUALITY
                   </th>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 font-bold">
                     FPS
                   </th>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 text-right font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 text-right font-bold">
                     SIZE
                   </th>
-                  <th className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 text-right font-bold">
+                  <th scope="col" className="brutal-micro border-r border-[var(--border-hairline)] px-2 py-1.5 text-right font-bold">
                     BITRATE
                   </th>
-                  <th className="brutal-micro px-2.5 py-1.5 font-bold">
+                  <th scope="col" className="brutal-micro px-2.5 py-1.5 font-bold">
                     CODECS
                   </th>
                 </tr>
@@ -567,26 +585,23 @@ function FormatMatrixDrawer({
                   return (
                     <tr
                       key={f.formatId}
-                      tabIndex={0}
-                      role="button"
-                      aria-pressed={selected}
                       onClick={() => setSelKey(item.id, ckey)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelKey(item.id, ckey);
-                        }
-                      }}
-                      className={`cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${
+                      className={`cursor-pointer transition-colors ${
                         selected
                           ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       <td className="border-r border-[var(--border-hairline)] px-2.5 py-1.5 font-bold">
-                        <samp>
-                          {selected ? `> ${f.formatId}` : f.formatId}
-                        </samp>
+                        <button
+                          type="button"
+                          aria-pressed={selected}
+                          aria-label={`Select format ${f.formatId} (${res})`}
+                          onClick={() => setSelKey(item.id, ckey)}
+                          className="cursor-pointer text-left hover:text-[var(--accent)]"
+                        >
+                          <samp>{selected ? `> ${f.formatId}` : f.formatId}</samp>
+                        </button>
                       </td>
                       <td className="border-r border-[var(--border-hairline)] px-2 py-1.5 uppercase">
                         {f.ext}
@@ -628,7 +643,7 @@ function FormatMatrixDrawer({
   );
 }
 
-function QueueRow({ item }: { item: QueueItem }) {
+const QueueRow = memo(function QueueRow({ item }: { item: QueueItem }) {
   const enqueue = useQueue((s) => s.enqueue);
   const cancel = useQueue((s) => s.cancel);
   const remove = useQueue((s) => s.remove);
@@ -679,14 +694,14 @@ function QueueRow({ item }: { item: QueueItem }) {
 
   const progressFillClass =
     item.status === "error"
-      ? "bg-[var(--status-error)]"
+      ? "bg-[var(--status-error-fill)]"
       : item.status === "merging"
         ? "bg-[var(--status-warn)]"
         : item.status === "completed"
           ? "bg-[var(--status-live)]"
           : item.status === "cancelled"
             ? "bg-[var(--text-muted)]"
-            : "bg-[var(--accent)]";
+            : "bg-[var(--accent-fill)]";
 
   const statusBadge = getStatusBadge(item.status);
 
@@ -719,9 +734,9 @@ function QueueRow({ item }: { item: QueueItem }) {
       className="border border-[var(--border-grid)] bg-[var(--bg-surface)]"
     >
       {/* Top cell row: Thumbnail + Telemetry & Format Trigger */}
-      <div className="flex items-stretch">
-        {/* Left Thumbnail Cell: strict 160x90 90-deg frame */}
-        <div className="relative h-[90px] w-40 shrink-0 self-start border-r border-[var(--border-grid)] bg-[var(--bg-panel)]">
+      <div className="flex flex-col min-[560px]:flex-row min-[560px]:items-stretch">
+        {/* Left Thumbnail Cell: 160x90 frame wide, full-width 16:9 narrow */}
+        <div className="relative aspect-video w-full shrink-0 self-start border-b border-[var(--border-grid)] bg-[var(--bg-panel)] min-[560px]:aspect-auto min-[560px]:h-[90px] min-[560px]:w-40 min-[560px]:border-r min-[560px]:border-b-0">
           {item.status === "fetching" && !item.thumbnail ? (
             <div className="h-full w-full animate-pulse bg-[var(--bg-hover)]" />
           ) : item.thumbnail ? (
@@ -842,13 +857,14 @@ function QueueRow({ item }: { item: QueueItem }) {
       {showProgressBar && (
         <div
           role="progressbar"
+          aria-label={`${item.title ?? "Download"} progress`}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={indeterminate ? undefined : Math.round(pct)}
           className="h-2 w-full border-t border-[var(--border-grid)] bg-[var(--bg-panel)]"
         >
           {indeterminate ? (
-            <div className="h-full w-1/3 animate-pulse bg-[var(--accent)]" />
+            <div className="h-full w-1/3 animate-pulse bg-[var(--accent-fill)]" />
           ) : (
             <div
               className={`h-full transition-[width] duration-150 ${progressFillClass}`}
@@ -904,7 +920,7 @@ function QueueRow({ item }: { item: QueueItem }) {
             <button
               type="button"
               onClick={() => cancel(item.id)}
-              className="brutal-micro border border-[var(--status-error)] bg-[var(--bg-surface)] px-2.5 py-1 font-bold text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)] hover:text-[var(--accent-ink)]"
+              className="brutal-micro border border-[var(--status-error)] bg-[var(--bg-surface)] px-2.5 py-1 font-bold text-[var(--status-error)] transition-colors hover:bg-[var(--status-error-fill)] hover:text-[var(--accent-ink)]"
             >
               [ STOP ]
             </button>
@@ -914,7 +930,7 @@ function QueueRow({ item }: { item: QueueItem }) {
                 type="button"
                 onClick={() => enqueue(item.id)}
                 disabled={!hasDownloadable}
-                className="brutal-micro border border-[var(--border-grid)] bg-[var(--accent)] px-2.5 py-1 font-bold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                className="brutal-micro border border-[var(--border-grid)] bg-[var(--accent-fill)] px-2.5 py-1 font-bold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-fill-hover)] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 [ GET ]
               </button>
@@ -934,7 +950,7 @@ function QueueRow({ item }: { item: QueueItem }) {
       </div>
     </motion.article>
   );
-}
+});
 
 export function Queue() {
   const items = useQueue((s) => s.items);
@@ -983,7 +999,7 @@ export function Queue() {
             {active > 0 && (
               <span
                 aria-hidden="true"
-                className="inline-block h-1.5 w-1.5 animate-pulse bg-[var(--accent)]"
+                className="inline-block h-1.5 w-1.5 animate-pulse bg-[var(--accent-fill)]"
               />
             )}
             [ ACTIVE: {active} ]
@@ -997,7 +1013,7 @@ export function Queue() {
               onClick={() => {
                 readyDownloadable.forEach((i) => void enqueue(i.id));
               }}
-              className="brutal-micro border border-[var(--border-grid)] bg-[var(--accent)] px-3 py-1 font-bold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+              className="brutal-micro border border-[var(--border-grid)] bg-[var(--accent-fill)] px-3 py-1 font-bold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-fill-hover)]"
             >
               [ DOWNLOAD ALL ]
             </button>
