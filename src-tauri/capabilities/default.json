@@ -1,14 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Main window, least-privilege: core IPC + app updater + process restart only. Dialog/opener/fs/shell run server-side in Rust and are deliberately not granted to JS.",
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "dialog:default",
-    "opener:default",
-    "fs:default",
     "updater:default",
-    "process:default"
+    "process:allow-restart"
   ]
 }

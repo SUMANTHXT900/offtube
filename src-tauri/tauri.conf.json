@@ -15,14 +15,14 @@
         "title": "Offtube",
         "width": 1120,
         "height": 720,
-        "minWidth": 880,
+        "minWidth": 480,
         "minHeight": 560,
         "decorations": true,
         "transparent": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self' 'sha256-pfPEZgCwvnnmSK9YDGExuXUxcj3QgU0Nk1x+GQd/8Rw='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420 ws://localhost:1421; media-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'"
     }
   },
   "bundle": {

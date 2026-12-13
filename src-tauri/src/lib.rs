@@ -95,12 +95,18 @@ async fn pick_download_dir(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 fn open_path(app: AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let p = std::path::Path::new(&path);
-    if !p.exists() {
-        return Err("file or folder no longer exists".to_string());
+    // Jail: only ever open files inside the user's download folder.
+    // Canonicalize both sides first so `..`, symlinks and junctions
+    // cannot escape the root.
+    let base = std::fs::canonicalize(settings::effective_download_dir(&app)?)
+        .map_err(|e| format!("download dir: {e}"))?;
+    let p = std::fs::canonicalize(&path)
+        .map_err(|_| "file or folder no longer exists".to_string())?;
+    if !p.starts_with(&base) {
+        return Err("path is outside the download folder".to_string());
     }
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(p.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| format!("open: {e}"))
 }
 
@@ -138,11 +144,13 @@ async fn update_engine(
 #[tauri::command]
 async fn fetch_metadata(
     app: AppHandle,
+    state: State<'_, AppState>,
     url: String,
     extra_args: Option<String>,
     fetch_id: Option<String>,
 ) -> Result<downloads::VideoMetadata, String> {
-    downloads::fetch_metadata_impl(&app, url.trim(), extra_args, fetch_id).await
+    downloads::fetch_metadata_impl(&app, &state.downloads, url.trim(), extra_args, fetch_id)
+        .await
 }
 
 #[tauri::command]
@@ -182,10 +190,10 @@ async fn cancel_download(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
+        // No shell/fs plugins: spawning goes through tokio::process and
+        // file IO through std::fs in Rust — JS never needs those surfaces.
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState {

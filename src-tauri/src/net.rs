@@ -72,6 +72,9 @@ async fn fetch_mbps(client: &reqwest::Client, url: &str, expect: u64, timeout: D
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
         bytes += chunk.len() as u64;
+        if bytes > expect.saturating_mul(2) {
+            return None; // server sent far more than asked — don't trust it
+        }
     }
     if bytes < (expect * 9) / 10 {
         return None; // truncated — don't trust it
@@ -149,6 +152,9 @@ pub async fn probe_now(app: &AppHandle) -> Option<f64> {
 /// Silent on failure — the caller keeps serving the previous value.
 pub async fn ensure_probed(app: &AppHandle) {
     let settings = load_settings(app);
+    if settings.concurrent_fragments.is_some() {
+        return; // manual fragments: no reason to beacon a speed probe
+    }
     let now = chrono::Utc::now().timestamp();
     if let Some(last) = settings.last_speed_check {
         if now >= last && now - last < PROBE_INTERVAL_SECS {

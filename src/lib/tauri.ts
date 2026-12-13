@@ -103,7 +103,6 @@ export interface StartRequest {
   url: string;
   formatSelector: string;
   audioOnly: boolean;
-  outputDir?: string | null;
   extraArgs?: string | null;
 }
 

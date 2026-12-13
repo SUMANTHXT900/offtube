@@ -71,7 +71,6 @@ pub struct StartRequest {
     pub url: String,
     pub format_selector: String,
     pub audio_only: bool,
-    pub output_dir: Option<String>,
     pub extra_args: Option<String>,
 }
 
@@ -144,8 +143,10 @@ fn pick_thumbnail(v: &serde_json::Value) -> Option<String> {
     if let Some(arr) = v.get("thumbnails").and_then(|t| t.as_array()) {
         for t in arr {
             let url = match t.get("url").and_then(|u| u.as_str()) {
-                Some(u) => u.to_string(),
-                None => continue,
+                // Remote metadata chooses this URL and the UI loads it as an
+                // <img>; only ever hand https: URLs to the webview.
+                Some(u) if u.to_ascii_lowercase().starts_with("https://") => u.to_string(),
+                _ => continue,
             };
             let w = t.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
             let h = t.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -159,7 +160,9 @@ fn pick_thumbnail(v: &serde_json::Value) -> Option<String> {
             }
         }
     }
-    best.map(|(_, u)| u).or_else(|| str_field(v, "thumbnail"))
+    best.map(|(_, u)| u).or_else(|| {
+        str_field(v, "thumbnail").filter(|u| u.to_ascii_lowercase().starts_with("https://"))
+    })
 }
 
 /// Storyboard / image-sprite pseudo-formats are not downloadable videos.
@@ -251,10 +254,6 @@ fn map_format(f: &serde_json::Value, duration: Option<u64>) -> Option<FormatInfo
     })
 }
 
-/// Selection flags (`-f`, `--match-filter`, …) must never leak into the
-/// metadata fetch: they would silently filter the dumped format list, so the
-/// picker would show a subset as if it were everything. Strip them (and their
-/// values) from user passthrough args on the `-J` path only.
 /// Human stage text for yt-dlp status lines, so the UI stays alive during
 /// the extraction phase when no percent exists yet (webpage + player API
 /// reads can take 5–15s of apparent "0%").
@@ -280,6 +279,10 @@ fn friendly_stage(line: &str) -> Option<String> {
     }
 }
 
+/// Selection flags (`-f`, `--match-filter`, …) must never leak into the
+/// metadata fetch: they would silently filter the dumped format list, so the
+/// picker would show a subset as if it were everything. Strip them (and their
+/// values) from user passthrough args on the `-J` path only.
 fn strip_selection_args(args: &[String]) -> Vec<String> {
     const WITH_VALUE: &[&str] = &[
         "-f", "--format",
@@ -324,15 +327,90 @@ pub struct FetchProgress {
     pub stage: String,
 }
 
+/// Boundary validation for user-pasted URLs: http(s) only, a real host,
+/// no embedded credentials, and no loopback / link-local / private-IP
+/// literal hosts (the generic extractor would otherwise fetch from the
+/// user's own LAN). DNS names that *resolve* to private addresses are a
+/// documented residual — yt-dlp follows them itself.
+fn validate_url(raw: &str) -> Result<(), String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("missing url".to_string());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("url contains whitespace".to_string());
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err("url must start with http:// or https://".to_string());
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err("only http:// and https:// urls are supported".to_string());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("urls with embedded credentials are not supported".to_string());
+    }
+    if let Some(v6) = authority.strip_prefix('[') {
+        let host = v6.split(']').next().unwrap_or("");
+        let h = host.to_ascii_lowercase();
+        let first = h.split(':').next().unwrap_or("");
+        let first_val = u32::from_str_radix(first, 16).ok();
+        let link_local_or_ula = match first_val {
+            Some(v) => (0xfe80..=0xfebf).contains(&v) || (0xfc00..=0xfdff).contains(&v),
+            None => false,
+        };
+        if h == "::1" || h == "::" || link_local_or_ula {
+            return Err("internal/loopback urls are not supported".to_string());
+        }
+        return Ok(());
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("url has no host".to_string());
+    }
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return Err("internal/loopback urls are not supported".to_string());
+    }
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() == 4 {
+        if let Ok([a, b, _, _]) = <[u8; 4]>::try_from(
+            octets
+                .iter()
+                .map(|o| o.parse::<u8>())
+                .collect::<Result<Vec<u8>, _>>()
+                .unwrap_or_default()
+                .as_slice(),
+        ) {
+            let (a, b) = (a, b);
+            if a == 0
+                || a == 10
+                || a == 127
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+            {
+                return Err("internal/loopback urls are not supported".to_string());
+            }
+            return Ok(());
+        }
+        // Four numeric-ish labels that don't parse as IPv4: reject rather
+        // than guess (also stops 0x7f.1 style tricks reaching yt-dlp).
+        // Pure hostnames have 4 labels too, so only reject all-numeric.
+        if octets.iter().all(|o| !o.is_empty() && o.chars().all(|c| c.is_ascii_digit())) {
+            return Err("invalid ip address in url".to_string());
+        }
+    }
+    Ok(())
+}
+
 pub async fn fetch_metadata_impl(
     app: &AppHandle,
+    active: &ActiveMap,
     url: &str,
     extra_args: Option<String>,
     fetch_id: Option<String>,
 ) -> Result<VideoMetadata, String> {
-    if url.trim().is_empty() {
-        return Err("missing url".to_string());
-    }
+    validate_url(url)?;
     let mut args = vec![
         "--no-playlist".to_string(),
         "--dump-single-json".to_string(),
@@ -345,13 +423,43 @@ pub async fn fetch_metadata_impl(
         "--verbose".to_string(),
     ];
     let extra = extra_args.unwrap_or_else(|| load_settings(app).extra_args);
-    args.extend(strip_selection_args(&sidecar::split_extra_args(&extra)));
+    args.extend(strip_selection_args(&sidecar::sanitize_extra_args(&extra)?));
     args.extend(sidecar::engine_wiring_args(app));
     args.push("--".to_string());
     args.push(url.to_string());
 
-    let mut child = sidecar::spawn_tool(app, TOOL_YTDLP, &args)?;
+    // Register the fetch in the shared active map so the UI can cancel it
+    // (remove() on a fetching row) exactly like a download.
+    let fetch_run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
+    let fetch_pid_slot: Option<Arc<Mutex<Option<u32>>>> = fetch_id.as_ref().map(|fid| {
+        let slot = Arc::new(Mutex::new(None));
+        if let Ok(mut map) = active.lock() {
+            map.insert(
+                fid.clone(),
+                ActiveDownload {
+                    run_id: fetch_run_id,
+                    pid: slot.clone(),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                },
+            );
+        }
+        slot
+    });
+    let mut child = match sidecar::spawn_tool(app, TOOL_YTDLP, &args) {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(fid) = &fetch_id {
+                let _ = cleanup_active(active, fid, fetch_run_id);
+            }
+            return Err(e);
+        }
+    };
     let pid = child.id();
+    if let Some(slot) = &fetch_pid_slot {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = pid;
+        }
+    }
     let stdout = child.stdout.take().map(BufReader::new);
     let stderr = child.stderr.take();
 
@@ -415,7 +523,12 @@ pub async fn fetch_metadata_impl(
     .await;
     let (buf, tail, status) = match joined {
         Ok(Ok(t)) => t,
-        Ok(Err(e)) => return Err(e),
+        Ok(Err(e)) => {
+            if let Some(fid) = &fetch_id {
+                let _ = cleanup_active(active, fid, fetch_run_id);
+            }
+            return Err(e);
+        }
         Err(_) => {
             out_task.abort();
             err_task.abort();
@@ -423,6 +536,9 @@ pub async fn fetch_metadata_impl(
                 let _ = sidecar::kill_pid(pid).await;
             }
             let _ = child.kill().await;
+            if let Some(fid) = &fetch_id {
+                let _ = cleanup_active(active, fid, fetch_run_id);
+            }
             return Err("metadata fetch timed out (network slow?)".to_string());
         }
     };
@@ -435,16 +551,29 @@ pub async fn fetch_metadata_impl(
             .cloned()
             .unwrap_or_else(|| format!("yt-dlp exited with {status}"));
         // Surface the last meaningful line (yt-dlp prefixes with ERROR:).
+        if let Some(fid) = &fetch_id {
+            let _ = cleanup_active(active, fid, fetch_run_id);
+        }
         return Err(msg);
     }
 
     let text = String::from_utf8_lossy(&buf);
     let doc = text.trim();
     let json = &doc[doc.find('{').unwrap_or(0)..];
-    let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("metadata parse: {e}"))?;
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(fid) = &fetch_id {
+                let _ = cleanup_active(active, fid, fetch_run_id);
+            }
+            return Err(format!("metadata parse: {e}"));
+        }
+    };
 
     if v.get("_type").and_then(|t| t.as_str()) == Some("playlist") {
+        if let Some(fid) = &fetch_id {
+            let _ = cleanup_active(active, fid, fetch_run_id);
+        }
         return Err("playlists land in v0.2 — paste a single video URL for now".to_string());
     }
 
@@ -463,7 +592,7 @@ pub async fn fetch_metadata_impl(
         }
     });
 
-    Ok(VideoMetadata {
+    let meta = VideoMetadata {
         id: str_field(&v, "id").unwrap_or_else(|| "unknown".to_string()),
         title: str_field(&v, "title").unwrap_or_else(|| url.to_string()),
         uploader: str_field(&v, "uploader"),
@@ -475,7 +604,11 @@ pub async fn fetch_metadata_impl(
         thumbnail: pick_thumbnail(&v),
         webpage_url: str_field(&v, "webpage_url").unwrap_or_else(|| url.to_string()),
         formats,
-    })
+    };
+    if let Some(fid) = &fetch_id {
+        let _ = cleanup_active(active, fid, fetch_run_id);
+    }
+    Ok(meta)
 }
 
 // ---------------------------------------------------------------------------
@@ -546,17 +679,19 @@ pub async fn start_download_impl(
     if req.id.trim().is_empty() {
         return Err("missing queue id".to_string());
     }
-    if req.url.trim().is_empty() {
-        return Err("missing url".to_string());
-    }
+    validate_url(&req.url)?;
 
-    let output_dir = match req.output_dir.filter(|s| !s.trim().is_empty()) {
-        Some(d) => {
-            std::fs::create_dir_all(&d).map_err(|e| format!("mkdir output: {e}"))?;
-            d
-        }
-        None => effective_download_dir(&app)?,
-    };
+    // Downloads always land in the configured download dir — there is no
+    // per-request output path on the IPC surface.
+    let output_dir = effective_download_dir(&app)?;
+
+    // Validate extra args up front so a blocked flag errors synchronously
+    // (frontend marks the row failed) instead of dying inside the task.
+    let extra_raw = req
+        .extra_args
+        .clone()
+        .unwrap_or_else(|| load_settings(&app).extra_args);
+    let extra_list = sidecar::sanitize_extra_args(&extra_raw)?;
 
     let run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -583,14 +718,11 @@ pub async fn start_download_impl(
     let app_task = app.clone();
     let id = req.id.clone();
     let active_task = active.clone();
-    let extra_override = req.extra_args.clone();
     let url = req.url.clone();
     let format_selector = req.format_selector.clone();
     let audio_only = req.audio_only;
 
     tokio::spawn(async move {
-        let extra = extra_override.unwrap_or_else(|| load_settings(&app_task).extra_args);
-        let extra_list = sidecar::split_extra_args(&extra);
 
         // Fragment count: explicit user value (or -N in extra_args) wins;
         // otherwise Auto measures the line fresh (1 MB + confirm if fast) so
@@ -1045,6 +1177,40 @@ mod tests {
         assert_eq!(total2.as_deref(), Some("50.00MiB"));
         assert_eq!(speed2, None);
         assert_eq!(eta2, None);
+    }
+
+    #[test]
+    fn validates_urls() {
+        for ok in [
+            "https://www.youtube.com/watch?v=abc",
+            "http://example.com:8443/v?x=1",
+            "https://youtu.be/abc#t=3",
+            "https://8.8.8.8/video",
+        ] {
+            assert!(validate_url(ok).is_ok(), "should accept: {ok}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "www.youtube.com/watch?v=abc",
+            "file:///etc/passwd",
+            "ftp://example.com/x",
+            "-oProxyCommand=calc",
+            "https://user:pass@example.com/",
+            "http://127.0.0.1:8080/admin",
+            "http://192.168.1.1/cgi-bin/x",
+            "http://10.0.0.5/",
+            "http://172.16.0.9/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://localhost:3000/",
+            "http://nas.local/share",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://0.0.0.0/",
+            "https://exa mple.com/",
+        ] {
+            assert!(validate_url(bad).is_err(), "should reject: {bad}");
+        }
     }
 
     #[test]

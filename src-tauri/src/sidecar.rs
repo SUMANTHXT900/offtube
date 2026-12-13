@@ -9,8 +9,7 @@
 //!   3. system PATH fallback — plain `yt-dlp` / `ffmpeg` / `deno`
 //!      (lets `cargo tauri dev` work on a fresh clone before binaries exist).
 //!
-//! Spawning goes through `tokio::process` (via `tauri-plugin-shell`'s
-//! sidecar-aware resolution order) so the backend owns streaming stdout,
+//! Spawning goes through `tokio::process` directly so the backend owns streaming stdout,
 //! progress parsing and killing outright. The updater only ever writes to
 //! (1), so Program Files stays untouched.
 
@@ -315,10 +314,71 @@ pub fn engine_wiring_args(app: &AppHandle) -> Vec<String> {
     out
 }
 
-/// Split free-form extra args (config-driven passthrough) on whitespace.
-/// Quoting is intentionally not supported in v0.1 — keep flags simple.
-pub fn split_extra_args(raw: &str) -> Vec<String> {
-    raw.split_whitespace().map(|s| s.to_string()).collect()
+/// yt-dlp flags that must never reach the engine from the free-form
+/// extra-args passthrough: they execute commands (`--exec*`,
+/// `--use-postprocessor`), load code/config from arbitrary files
+/// (`--config-location`, `--plugin-dirs`, `--batch-file`,
+/// `--load-info-json`), redirect output outside the download folder
+/// (`-o`/`--output`, `-P`/`--paths`), hand fetching to external programs
+/// (`--downloader*`), or write sidecar files (`--write-*`,
+/// `--print-to-file`, `--postprocessor-args`). Matched on the flag name
+/// before any `=`, plus attached short forms (`-oFILE`).
+const BLOCKED_EXTRA_ARGS: &[&str] = &[
+    "--config-location",
+    "--config-locations",
+    "--output",
+    "--paths",
+    "--batch-file",
+    "--load-info-json",
+    "--downloader",
+    "--downloader-args",
+    "--external-downloader",
+    "--external-downloader-args",
+    "--plugin-dirs",
+    "--use-postprocessor",
+    "--postprocessor-args",
+    "--print-to-file",
+    "--cookies-from-browser",
+];
+
+fn blocked_extra_arg(token: &str) -> bool {
+    // A bare `--` here would make yt-dlp treat the following extra tokens
+    // as URLs instead of flags.
+    if token == "--" {
+        return true;
+    }
+    let name = token.split('=').next().unwrap_or(token);
+    if name.starts_with("--exec") || name.starts_with("--write-") {
+        return true;
+    }
+    if BLOCKED_EXTRA_ARGS.contains(&name) || matches!(name, "-o" | "-P" | "-a") {
+        return true;
+    }
+    // Attached short forms: -oFILE, -PFILE, -aFILE (but not combined
+    // boolean shorts like -x, -f22 — those start with other letters).
+    !name.starts_with("--")
+        && name.len() > 2
+        && (name.starts_with("-o") || name.starts_with("-P") || name.starts_with("-a"))
+}
+
+/// Split free-form extra args (config-driven passthrough) on whitespace and
+/// reject dangerous flags (see `BLOCKED_EXTRA_ARGS`). Quoting is
+/// intentionally not supported — keep flags simple.
+pub fn sanitize_extra_args(raw: &str) -> Result<Vec<String>, String> {
+    let tokens: Vec<String> = raw.split_whitespace().map(|s| s.to_string()).collect();
+    for t in &tokens {
+        if blocked_extra_arg(t) {
+            let name = if t == "--" {
+                "--".to_string()
+            } else {
+                t.split('=').next().unwrap_or(t).to_string()
+            };
+            return Err(format!(
+                "blocked yt-dlp flag in extra args: {name} — remove it in Preferences"
+            ));
+        }
+    }
+    Ok(tokens)
 }
 
 /// Quick PATH probe used for status reporting.
@@ -334,4 +394,40 @@ pub async fn on_path(program: &str) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     cmd.status().await.map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_allows_benign_flags() {
+        let got = sanitize_extra_args("--socket-timeout 30 --retries 10 -N 4 --remux-video mkv")
+            .unwrap();
+        assert_eq!(got, vec!["--socket-timeout", "30", "--retries", "10", "-N", "4", "--remux-video", "mkv"]);
+        assert!(sanitize_extra_args("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn sanitize_blocks_dangerous_flags() {
+        for raw in [
+            "--exec calc",
+            "--exec=c calc",
+            "--exec-before-download=c",
+            "-o /tmp/x",
+            "-o/tmp/x",
+            "--output=/tmp/x",
+            "-P /tmp",
+            "--config-location /tmp/cfg",
+            "--batch-file urls.txt",
+            "--plugin-dirs /tmp/p",
+            "--use-postprocessor ExecPP:when=after_move,cmd=calc",
+            "--write-info-json",
+            "--downloader aria2c",
+            "--cookies-from-browser chrome",
+            "--",
+        ] {
+            assert!(sanitize_extra_args(raw).is_err(), "should block: {raw}");
+        }
+    }
 }

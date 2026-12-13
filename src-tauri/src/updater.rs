@@ -168,12 +168,13 @@ pub async fn engine_status(app: &AppHandle) -> EngineStatus {
     EngineStatus {
         installed_version: installed,
         source: resolved.source.to_string(),
-        engine_path: resolved.path.to_string_lossy().to_string(),
+        // Basename only — full local paths don't need to reach the webview.
+        engine_path: base_name(&resolved.path.to_string_lossy()),
         ffmpeg_ok,
         ffmpeg_path: if ffmpeg_resolved.source == "system" {
             None
         } else {
-            Some(ffmpeg_resolved.path.to_string_lossy().to_string())
+            Some(base_name(&ffmpeg_resolved.path.to_string_lossy()))
         },
         deno_ok,
         last_checked: settings.last_engine_check,
@@ -202,9 +203,18 @@ fn asset_url(release: &GithubRelease, name: &str) -> Result<String, String> {
     release
         .assets
         .iter()
-        .find(|a| a.name == name)
+        .find(|a| {
+            a.name == name && a.browser_download_url.starts_with("https://")
+        })
         .map(|a| a.browser_download_url.clone())
         .ok_or_else(|| format!("asset {name} missing in {}", release.tag_name))
+}
+
+fn base_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
 
 async fn check_for_update_inner(
@@ -247,6 +257,7 @@ async fn download_to(
     dest: &PathBuf,
     app: &AppHandle,
     stage: &str,
+    max_bytes: u64,
 ) -> Result<(), String> {
     use futures_util::StreamExt;
     let resp = client
@@ -271,6 +282,9 @@ async fn download_to(
                 .await
                 .map_err(|e| format!("write: {e}"))?;
             done += chunk.len() as u64;
+            if done > max_bytes {
+                return Err(format!("download exceeded {max_bytes} bytes — aborted"));
+            }
             if total > 0 {
                 let pct = (done as f64 / total as f64 * 100.0).min(100.0);
                 let _ = app.emit(
@@ -355,11 +369,12 @@ pub async fn update_engine(
             detail: format!("downloading {} {}", check.repo, check.latest),
         },
     );
-    if let Err(e) = download_to(&client, &bin_url, &tmp_bin, app, "download").await {
+    // yt-dlp.exe is ~30 MB; 128 MiB is generous headroom, sums are tiny.
+    if let Err(e) = download_to(&client, &bin_url, &tmp_bin, app, "download", 128 * 1024 * 1024).await {
         let _ = std::fs::remove_file(&tmp_bin);
         return Err(e);
     }
-    if let Err(e) = download_to(&client, &sums_url, &tmp_sums, app, "checksums").await {
+    if let Err(e) = download_to(&client, &sums_url, &tmp_sums, app, "checksums", 1024 * 1024).await {
         let _ = std::fs::remove_file(&tmp_bin);
         let _ = std::fs::remove_file(&tmp_sums);
         return Err(e);
